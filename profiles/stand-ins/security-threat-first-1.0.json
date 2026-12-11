@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "security-threat-first",
+  "version": "1.0",
+  "displayName": "Security: Threat First",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: threat-models the change, writes the abuse-case test first, and has a judge check the boundary where data enters and acts.",
+    "useCases": [
+      "security-sensitive-changes"
+    ],
+    "tags": [
+      "threat-model",
+      "abuse-case-test"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, 25874c7e1aed). The real text is not published."
+    },
+    "threat-modeler": {
+      "text": "Stand-in instructions for tests (threat-modeler, ca5992f8494e). The real text is not published."
+    },
+    "least-privilege": {
+      "text": "Stand-in instructions for tests (least-privilege, 0975ee3a8d65). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 6a44b0c6af90). The real text is not published."
+    },
+    "security-guidance": {
+      "text": "Stand-in instructions for tests (security-guidance, 46131f8ee58d). The real text is not published."
+    },
+    "security-judge": {
+      "text": "Stand-in instructions for tests (security-judge, 7d937f1da83b). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the change does not touch a trust boundary.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.85
+      }
+    },
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 8,
+        "shorten": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A threat modeller names the abuse case; a least-privilege reviewer keeps the change narrow.",
+      "members": [
+        {
+          "persona": "threat-modeler",
+          "prompt": "threat-modeler",
+          "model": "balanced"
+        },
+        {
+          "persona": "least-privilege",
+          "prompt": "least-privilege",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: validate at the boundary, authorise at the action, never log secrets, test the abuse case.",
+      "prompt": "security-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks changed checks, switched-off tests, and Notched state edits; nudges on repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "notched-state": "block",
+        "repeat-without-change": {
+          "limit": 4
+        }
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "audit": {
+      "type": "evaluator",
+      "summary": "Checks validation, authorisation, escaping, and secrets in the diff (model judgment); blocks when one is missing.",
+      "prompt": "security-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "audit",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

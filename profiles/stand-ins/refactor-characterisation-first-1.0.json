@@ -1,0 +1,148 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "refactor-characterisation-first",
+  "version": "1.0",
+  "displayName": "Refactor: Characterisation First",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: pins behaviour with characterisation tests before any code moves, then audits tests and diff together.",
+    "useCases": [
+      "refactoring"
+    ],
+    "tags": [
+      "characterisation-tests",
+      "no-triage"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "cartographer": {
+      "text": "Stand-in instructions for tests (cartographer, 158197defe75). The real text is not published."
+    },
+    "auditor": {
+      "text": "Stand-in instructions for tests (auditor, 34d6a3ca9c72). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 0a465a4cec0a). The real text is not published."
+    },
+    "characterise-guidance": {
+      "text": "Stand-in instructions for tests (characterise-guidance, 868dbbb751ef). The real text is not published."
+    },
+    "diff-auditor": {
+      "text": "Stand-in instructions for tests (diff-auditor, cd21d12ec76a). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation and the session record.",
+      "settings": {
+        "conversationMessages": 8,
+        "sessionRecord": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A behaviour cartographer and a review auditor plan tests before structural steps.",
+      "members": [
+        {
+          "persona": "cartographer",
+          "prompt": "cartographer",
+          "model": "balanced"
+        },
+        {
+          "persona": "auditor",
+          "prompt": "auditor",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 6
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: pin behaviour with tests before moving code; ask about wrong behaviour.",
+      "prompt": "characterise-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges after three repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "repeat-without-change": {
+          "limit": 3
+        }
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "audit": {
+      "type": "evaluator",
+      "summary": "Reads added, changed, and removed tests with the diff (model judgment); blocks when behaviour is unpinned.",
+      "prompt": "diff-auditor",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "plan",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "context",
+        "plan",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "audit",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

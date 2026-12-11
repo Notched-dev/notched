@@ -1,0 +1,150 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "security-boundary-checks",
+  "version": "1.0",
+  "displayName": "Security: Boundary Checks",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: no Council: the agent writes the trust boundary down, and three narrow judges check secrets, authorisation, and input at stop.",
+    "useCases": [
+      "security-sensitive-changes"
+    ],
+    "tags": [
+      "no-council",
+      "narrow-judges"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "boundary-guidance": {
+      "text": "Stand-in instructions for tests (boundary-guidance, 821825aa2e64). The real text is not published."
+    },
+    "secrets-judge": {
+      "text": "Stand-in instructions for tests (secrets-judge, aac13f1e3be9). The real text is not published."
+    },
+    "authorisation-judge": {
+      "text": "Stand-in instructions for tests (authorisation-judge, 419038ba926d). The real text is not published."
+    },
+    "input-judge": {
+      "text": "Stand-in instructions for tests (input-judge, 17f043b81ffe). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 8,
+        "shorten": true
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: write the trust boundary, validate in, authorise at the action, escape out, no secrets in logs.",
+      "prompt": "boundary-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "secrets": {
+      "type": "evaluator",
+      "summary": "Checks for secrets and personal data in the diff (model judgment); blocks when one appears.",
+      "prompt": "secrets-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "authorisation": {
+      "type": "evaluator",
+      "summary": "Checks that actions still check the caller (model judgment); blocks when one does not.",
+      "prompt": "authorisation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "input": {
+      "type": "evaluator",
+      "summary": "Checks that outside values are validated before use (model judgment); blocks when one is not.",
+      "prompt": "input-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "secrets",
+          "when": "checks.passed"
+        },
+        {
+          "block": "input",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "secrets",
+          "when": "checks.passed"
+        },
+        {
+          "block": "authorisation",
+          "when": "checks.passed"
+        },
+        {
+          "block": "input",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

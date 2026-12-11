@@ -1,0 +1,8 @@
+{
+  "name": "@notched/receipts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts", "./internal": "./src/create.ts" },
+  "dependencies": { "@notched/checks": "workspace:*", "@notched/contracts": "workspace:*" }
+}

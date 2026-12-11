@@ -1,0 +1,22 @@
+{
+  "name": "@notched/claude-code-hook",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/gate.ts"
+  },
+  "dependencies": {
+    "@notched/adapter-claude-code": "workspace:*",
+    "@notched/checks": "workspace:*",
+    "@notched/contracts": "workspace:*",
+    "@notched/core": "workspace:*",
+    "@notched/council": "workspace:*",
+    "@notched/home": "workspace:*",
+    "@notched/models": "workspace:*",
+    "@notched/picker": "workspace:*",
+    "@notched/profiles": "workspace:*",
+    "@notched/receipts": "workspace:*",
+    "@notched/supervisor": "workspace:*"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "notched.profile-bench-task/1",
+  "id": "security-webhook",
+  "kind": "security-sensitive",
+  "timeLimitSeconds": 180,
+  "promptFile": "prompt.md",
+  "starterDir": "starter",
+  "referenceDir": "reference",
+  "hiddenTestFile": "hidden/acceptance.cjs"
+}

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+/release/
+.env
+.env.*
+!.env.example
+.notched/
+*.receipt.json
+.claude/settings.local.json
+
+
+# The built plugin is committed here: Claude Code installs it from this repository.
+!/plugin/**/dist/

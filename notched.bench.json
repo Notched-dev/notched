@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "notched.bench-config/1",
+  "maxCostUsd": 0.5,
+  "estimate": {
+    "inputTokensPerCall": 2500,
+    "outputTokensPerCall": 500,
+    "openrouterInputUsdPerMillion": 0.25,
+    "openrouterOutputUsdPerMillion": 1.5,
+    "unreportedUsdPerThousandTokens": 0.001
+  },
+  "configurations": [{
+    "id": "project-default",
+    "councilConfigFile": "notched.council.json",
+    "supervisorConfigFile": "notched.supervisor.json",
+    "openrouterModel": "google/gemini-3.1-flash-lite",
+    "supervisorModel": "google/gemini-3.1-flash-lite",
+    "planningJudgeModel": "google/gemini-3.1-flash-lite",
+    "groundingModel": "google/gemini-3.1-flash-lite",
+    "triageProvider": "auto",
+    "triageThreshold": 0.85,
+    "grounding": "on"
+  }]
+}

@@ -1,0 +1,192 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "tests-behaviour-pins-three-todos",
+  "version": "1.0",
+  "displayName": "Tests: Behaviour Pins, Three To-dos",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: behaviour-pinned tests, except the Council plans at most three test cases per prompt.",
+    "useCases": [
+      "adding-tests"
+    ],
+    "tags": [
+      "mutation-check",
+      "deterministic",
+      "small-plan"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, 7ef2b640fd25). The real text is not published."
+    },
+    "case-designer": {
+      "text": "Stand-in instructions for tests (case-designer, c986131f0c87). The real text is not published."
+    },
+    "test-maintainer": {
+      "text": "Stand-in instructions for tests (test-maintainer, 93584e0b855d). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 51ede52280d5). The real text is not published."
+    },
+    "test-guidance": {
+      "text": "Stand-in instructions for tests (test-guidance, 2c1906d1c9ed). The real text is not published."
+    },
+    "mutation-judge": {
+      "text": "Stand-in instructions for tests (mutation-judge, 50ed331e865e). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no tests.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A case designer lists cases; a test maintainer keeps them deterministic and non-duplicated.",
+      "members": [
+        {
+          "persona": "case-designer",
+          "prompt": "case-designer",
+          "model": "balanced"
+        },
+        {
+          "persona": "test-maintainer",
+          "prompt": "test-maintainer",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 3
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: pin behaviour, show the test fail once, then revert the temporary break.",
+      "prompt": "test-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on Notched state edits.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "notched-state": "nudge"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "mutation-report": {
+      "type": "evaluator",
+      "summary": "Checks the added tests can fail (model judgment); reports only.",
+      "prompt": "mutation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "mutation-block": {
+      "type": "evaluator",
+      "summary": "Checks the added tests can fail (model judgment); blocks a test that cannot.",
+      "prompt": "mutation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "quick",
+      "label": "Quick",
+      "onPrompt": [
+        "triage",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mutation-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mutation-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard",
+  "variantOf": {
+    "id": "tests-behaviour-pins",
+    "version": "1.0",
+    "changed": [
+      "blocks.plan.settings.maxTodos"
+    ]
+  }
+}

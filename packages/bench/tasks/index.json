@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "notched.profile-bench-task-set/1",
+  "tasks": [
+    "bug-url-join",
+    "bug-port-parser",
+    "feature-retry-once",
+    "feature-query-params",
+    "refactor-format-names",
+    "refactor-ranges",
+    "tests-email-normalizer",
+    "tests-money-parser",
+    "security-safe-path",
+    "security-webhook"
+  ]
+}

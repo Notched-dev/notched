@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "bug-hunter",
+  "version": "1.0",
+  "displayName": "Bug Hunter",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Fixes bugs by first proving them with a failing test.",
+    "useCases": ["bug-fixing"],
+    "tags": ["tests-first"],
+    "sector": "general",
+    "executionModes": ["local", "hosted"]
+  },
+  "prompts": {
+    "triage": { "text": "Decide whether the message asks for a change to the code that can be checked. Answer yes or no with a confidence." },
+    "reproducer": { "text": "You plan bug fixes. The first to-do is always a test that fails because of the bug, written before any fix. Then the smallest fix that makes it pass. Keep the plan to five to-dos at most." },
+    "skeptic": { "text": "You doubt the obvious fix. Name what else could cause the symptom, and add a to-do that rules it out with evidence." },
+    "judge": { "text": "Merge the members' to-dos into one plan. Keep the failing test first. Drop anything the user did not ask for." },
+    "fix-guidance": { "text": "Before changing code, write the failing test that shows the bug and run it to see it fail. Only then fix. Do not switch tests off to make them pass." },
+    "root-cause-judge": { "sealed": { "ref": "notched:bug-hunter/root-cause-judge@1", "sha256": "sha256:9f2c1a0e5b7d4c3e8a6f1b2d0c9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e" } }
+  },
+  "blocks": {
+    "triage": { "type": "triage", "summary": "Skips planning when the message asks for no change.", "prompt": "triage", "model": "fast", "settings": { "threshold": 0.85 } },
+    "plan": {
+      "type": "council",
+      "summary": "A reproducer and a skeptic plan the fix; the first to-do is a failing test.",
+      "members": [
+        { "persona": "reproducer", "prompt": "reproducer", "model": "balanced" },
+        { "persona": "skeptic", "prompt": "skeptic", "model": { "kind": "balanced", "prefer": "google/gemini-3.1-flash-lite" } }
+      ],
+      "judge": { "prompt": "judge", "model": "strong" },
+      "settings": { "requirements": "required", "maxTodos": 5 }
+    },
+    "guide": { "type": "agent-guidance", "summary": "Tells the agent: test first, then fix.", "prompt": "fix-guidance" },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Stops switched-off tests and changed checks; nudges after three repeats.",
+      "rules": { "repeat-without-change": { "limit": 3 }, "test-disabled": "block", "check-changed": "block" }
+    },
+    "checks": { "type": "checks", "summary": "Your tests must pass.", "settings": { "required": ["test"] } },
+    "cause": {
+      "type": "evaluator",
+      "summary": "Checks that the fix addresses the cause the failing test reproduced (model judgment).",
+      "prompt": "root-cause-judge",
+      "model": { "kind": "strong", "pinned": "anthropic/claude-sonnet-5" },
+      "settings": { "blocks": "unknown" }
+    },
+    "gate": { "type": "gate" }
+  },
+  "editions": [
+    { "id": "standard", "label": "Standard", "onPrompt": ["triage", { "block": "plan", "when": "triage.changeRequested" }, "guide"], "onTool": ["watch"], "onStop": ["checks", "gate"] },
+    { "id": "strict", "label": "Strict", "onPrompt": ["triage", { "block": "plan", "when": "triage.changeRequested" }, "guide"], "onTool": ["watch"], "onStop": ["checks", { "block": "cause", "when": "checks.passed" }, "gate"] }
+  ],
+  "defaultEditionId": "standard",
+  "budgets": { "perPrompt": { "maxTokens": 20000, "maxSeconds": 30 }, "perStop": { "maxTokens": 15000, "maxSeconds": 60 } }
+}

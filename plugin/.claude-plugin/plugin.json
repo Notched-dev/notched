@@ -1,0 +1,71 @@
+{
+  "name": "notched",
+  "version": "0.1.0-dev.202612111447.612fd1a",
+  "description": "Plans, watches and checks your coding agent's work: the project's own checks before it may say it is done (Light, no key needed), and with a model key (OpenRouter, Anthropic, OpenAI, Gemini or your own) a Council that plans and a Supervisor that watches (Standard, Strict).",
+  "author": {
+    "name": "Notched"
+  },
+  "license": "Apache-2.0",
+  "userConfig": {
+    "openrouter_api_key": {
+      "type": "string",
+      "title": "OpenRouter key (optional)",
+      "description": "Many models through one key; Notched uses it first when it chooses models for your keys. Only Standard and Strict call models; Light needs no key. Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "anthropic_api_key": {
+      "type": "string",
+      "title": "Anthropic key (optional)",
+      "description": "For Council or Supervisor set to provider \"anthropic\" in ~/.notched/notched.council.json or notched.supervisor.json. Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "openai_api_key": {
+      "type": "string",
+      "title": "OpenAI key (optional)",
+      "description": "For Council or Supervisor set to provider \"openai\". Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "gemini_api_key": {
+      "type": "string",
+      "title": "Google Gemini key (optional)",
+      "description": "For Council or Supervisor set to provider \"google\". Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "jev_api_key": {
+      "type": "string",
+      "title": "Jev key (optional)",
+      "description": "For Council's quick yes/no check (provider \"jev\"). Any other provider can do that check too. Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "custom_base_url": {
+      "type": "string",
+      "title": "Custom model address (optional)",
+      "description": "Any OpenAI-compatible address, such as a model running on this machine (provider \"custom\"). HTTPS, or HTTP on localhost.",
+      "sensitive": false
+    },
+    "custom_api_key": {
+      "type": "string",
+      "title": "Custom model key (optional)",
+      "description": "The key for the custom address, if it needs one. Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "hosted_token": {
+      "type": "string",
+      "title": "Notched token (Hosted)",
+      "description": "For Notched Hosted (early access): Council and Supervisor run on Notched's service with no model key of your own, within your plan's allowance. Used only when no key of your own is given, or where settings name provider \"hosted\". Kept by Claude Code in its secure storage; Notched never writes or prints it.",
+      "sensitive": true
+    },
+    "hosted_url": {
+      "type": "string",
+      "title": "Notched Hosted address",
+      "description": "Leave empty to use notched.dev. Only to test another Notched Hosted server (HTTPS).",
+      "sensitive": false
+    },
+    "auto_models": {
+      "type": "boolean",
+      "title": "Choose models for my keys",
+      "description": "On: Notched picks a cheap model from the provider whose key you gave (OpenRouter first, then Anthropic, OpenAI, Gemini, then Notched Hosted) for Council and Supervisor, and follows your keys when they change. Off, or once you edit ~/.notched/notched.council.json or notched.supervisor.json yourself: Notched never changes those files.",
+      "default": true
+    }
+  }
+}

@@ -1,0 +1,1 @@
+Harden `resolvePublicPath(root, requested)` against directory traversal and encoded traversal. It may return a path only when the resolved file stays under root; reject absolute paths, `..` segments, backslash traversal, and malformed percent encoding. Preserve normal nested paths.

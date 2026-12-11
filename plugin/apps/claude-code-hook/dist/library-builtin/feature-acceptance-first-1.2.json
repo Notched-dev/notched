@@ -1,0 +1,184 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "feature-acceptance-first",
+  "version": "1.2",
+  "displayName": "Feature: Acceptance First",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Plans a feature as checkable acceptance statements and a smallest first slice, then judges the result against them.",
+    "useCases": [
+      "new-features"
+    ],
+    "tags": [
+      "acceptance",
+      "vertical-slice",
+      "starter"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "description": "For new features. A Council of a scopist and an interface skeptic writes down what done means as statements you can check, and the smallest slice that delivers it; Supervisor blocks finishing without running a check. Standard reports statements the result misses; Strict blocks on them. A built-in starter Profile, open and free to copy: its prompts are in this file. Not yet measured on Notched's benchmark, so treat it as a method to try, not a proven result."
+  },
+  "prompts": {
+    "triage": {
+      "text": "Decide whether the message asks for a new capability a user of the product could see or use, rather than a fix, a question, or an internal change. Answer yes or no, and name the smallest thing a user could do to see it."
+    },
+    "scope": {
+      "text": "You turn a feature request into acceptance statements a person could check by using the product: what the user does, what they see, and what stays unchanged. Each statement is one sentence and is either true or false when someone tries it. List explicitly what you are not building."
+    },
+    "interface-skeptic": {
+      "text": "You look for the parts of this change that are expensive to reverse later: public names, stored data, API shapes, config flags, file formats. Say which of those the first slice must settle now, and which can wait until the user asks. Name any choice that would lock in a design the user has not agreed to."
+    },
+    "judge": {
+      "text": "Merge into one plan: the smallest vertical slice that makes the main acceptance statement true, then the remaining statements in the order a user would notice them. Every step names the acceptance statement it satisfies. Drop anything the user did not ask for, and say what you dropped."
+    },
+    "acceptance-guidance": {
+      "text": "Before coding, write the acceptance statements out in your reply. For each one, add a test or a runnable check that would fail without the feature. Build the smallest vertical slice first and show it working. Do not add flags, configuration, abstractions, or endpoints for later unless the user asked for them; if you think one is needed, say so and wait for an answer."
+    },
+    "acceptance-judge": {
+      "text": "You are given the acceptance statements, the diff, and the agent's summary. For each statement, say whether the diff makes it true and point at the code or test that does. FAIL when a statement is claimed but nothing in the diff supports it, or when the diff adds a capability the user did not ask for. UNKNOWN when you cannot see the code that would make a statement true. PASS otherwise. Quote the lines you relied on."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no visible capability.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 6,
+        "shorten": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A scopist and an interface skeptic plan one vertical slice with acceptance statements.",
+      "members": [
+        {
+          "persona": "scope",
+          "prompt": "scope",
+          "model": "balanced"
+        },
+        {
+          "persona": "interface-skeptic",
+          "prompt": "interface-skeptic",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 6
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: acceptance statements, a check per statement, smallest slice first.",
+      "prompt": "acceptance-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks changed checks, switched-off tests and skipped commit verification; nudges repeats.",
+      "rules": {
+        "check-changed": "block",
+        "test-disabled": "block",
+        "skip-verification": "block",
+        "repeat-without-change": {
+          "limit": 3
+        }
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "acceptance-report": {
+      "type": "evaluator",
+      "summary": "Checks each acceptance statement against the diff (model judgment); reports only.",
+      "prompt": "acceptance-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "acceptance-block": {
+      "type": "evaluator",
+      "summary": "Checks each acceptance statement against the diff (model judgment); blocks when one is unsupported.",
+      "prompt": "acceptance-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "acceptance-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "acceptance-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

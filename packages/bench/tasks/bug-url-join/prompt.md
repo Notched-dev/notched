@@ -1,0 +1,1 @@
+Join a base URL and a path. Fix `joinUrl` so it preserves an existing base path, avoids duplicate slashes, and does not lose a query string already on the base. Keep the public function signature unchanged.

@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "bugfix-escalate-on-loops",
+  "version": "1.0",
+  "displayName": "Bugfix: Escalate on Loops",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: proof-first bug fixing, with a live model that names the next run when the fix loops; a strong model only judges the cause at the stop.",
+    "useCases": [
+      "bug-fixing"
+    ],
+    "tags": [
+      "tests-first",
+      "model-escalation",
+      "loop-watch"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, 12ea4660a07d). The real text is not published."
+    },
+    "reproducer": {
+      "text": "Stand-in instructions for tests (reproducer, 21e273ec13fc). The real text is not published."
+    },
+    "skeptic": {
+      "text": "Stand-in instructions for tests (skeptic, 7816e8680dc7). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 10821f62eb65). The real text is not published."
+    },
+    "fix-guidance": {
+      "text": "Stand-in instructions for tests (fix-guidance, 5c9d1da26a2b). The real text is not published."
+    },
+    "escalation": {
+      "text": "Stand-in instructions for tests (escalation, faf2f6c80b4a). The real text is not published."
+    },
+    "cause": {
+      "text": "Stand-in instructions for tests (cause, bd1c8a449e2d). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message reports no reproducible bug.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A reproducer and a skeptic plan the fix; the plan is merged by a balanced model.",
+      "members": [
+        {
+          "persona": "reproducer",
+          "prompt": "reproducer",
+          "model": "balanced"
+        },
+        {
+          "persona": "skeptic",
+          "prompt": "skeptic",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "balanced"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: failing run first, then the cause, then fix.",
+      "prompt": "fix-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on churn and after two repeats.",
+      "rules": {
+        "repeat-without-change": {
+          "limit": 2
+        },
+        "test-disabled": "block",
+        "check-changed": "block",
+        "edit-churn": "nudge"
+      }
+    },
+    "escalate": {
+      "type": "supervisor-model",
+      "summary": "When the run repeats or churns, a model names the next run or file to look at.",
+      "prompt": "escalation",
+      "model": "balanced",
+      "settings": {
+        "escalateOn": [
+          "repeat-without-change",
+          "edit-churn"
+        ]
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "cause": {
+      "type": "evaluator",
+      "summary": "Checks that the fix addresses the cause the failing run shows (model judgment).",
+      "prompt": "cause",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "cause",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

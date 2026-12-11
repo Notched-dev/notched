@@ -1,0 +1,79 @@
+/* Styles for the Edition detail and Compare screens. Shared tokens and components live in ../styles.css. */
+
+/* ---------------------------------------------------------------- edition detail */
+.edition-in-use { margin-bottom: 14px; }
+.edition-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.edition-main, .edition-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.edition-main .flow { margin-top: 6px; }
+.edition-side h2 { margin-bottom: 10px; }
+.edition-card-head { padding-bottom: 4px; }
+.edition-card-head h2 { margin: 0; }
+.edition-compare-links { display: flex; gap: 6px; flex-wrap: wrap; }
+.edition-details { margin-top: 10px; }
+.flow-step h4 .tag { margin-left: 6px; font-weight: 500; vertical-align: 1px; }
+
+.edition-about { margin: -8px 0 16px; }
+.edition-about p { margin: 0 0 8px; color: var(--ink-2); max-width: 70ch; }
+.edition-about-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+/* ---------------------------------------------------------------- compare */
+.compare-picker { margin-bottom: 0; }
+.compare-picker-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.compare-picker-head h2 { margin: 0; }
+.compare-group + .compare-group { margin-top: 10px; }
+.compare-group-name { font-size: 12.5px; color: var(--ink-3); font-weight: 500; margin-bottom: 6px; }
+.compare-options { display: flex; gap: 8px; flex-wrap: wrap; }
+.compare-option {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid var(--line-strong); background: var(--surface); cursor: pointer; font-weight: 550; color: var(--ink-2);
+}
+.compare-option.on { border-color: var(--ink); color: var(--ink); background: var(--surface-2); }
+.compare-option input { margin: 0; accent-color: var(--accent); }
+.compare-option:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+
+/* Rows where the strictness levels differ: a quiet accent edge on the label and a soft tint across the row. */
+.profile .ladder .cap-label.differs { box-shadow: inset 3px 0 0 var(--accent); color: var(--ink); font-weight: 550; }
+.profile .ladder .cap.differs:not(.in-use) { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+
+@media (max-width: 980px) {
+  .edition-layout { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .profile .ladder .cap.differs { box-shadow: inset 3px 0 0 var(--accent); }
+}
+
+/* v2 editions: the flow moment by moment */
+.moments { display: flex; flex-direction: column; gap: 16px; margin-top: 8px; }
+.moment-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: none; }
+.moment-blocks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; counter-reset: block; }
+.moment-block { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+.moment-block.off { opacity: 0.6; }
+.moment-block-title { font-weight: 550; }
+.moment-when { color: var(--ink-2); margin-top: 2px; }
+.moment-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+/* the Profile page: level table head, level tabs, the selected level */
+.profile-levels-head { border-bottom: 1px solid var(--line); }
+.profile-levels-head h2 { margin: 0 0 4px; }
+.profile .ladder .rung-head h3 a { color: inherit; text-decoration: none; }
+.profile .ladder .rung-head h3 a:hover { text-decoration: underline; }
+.profile .ladder .rung-head.selected { box-shadow: inset 0 3px 0 var(--ink-3); }
+.level-tabs { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+.level-tab { padding: 6px 12px; color: var(--ink-2); text-decoration: none; font-weight: 550; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.level-tab:hover { color: var(--ink); }
+.level-tab.active { color: var(--ink); border-bottom-color: var(--accent); }
+
+/* a short notice with Undo, bottom of the window */
+.toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: var(--shadow-lift); font-size: 13.5px;
+  max-width: min(640px, calc(100vw - 40px));
+}
+
+/* Models on a Profile's page */
+.models-part { font-size: 14px; margin: 18px 0 2px; display: flex; gap: 8px; align-items: baseline; }
+.models-foot { gap: 8px; }
+.own-choice-tag { margin-top: 6px; }
+.runs-on-head { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.runs-on-head h2 { display: flex; gap: 8px; align-items: center; }

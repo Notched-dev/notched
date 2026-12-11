@@ -1,0 +1,1 @@
+Add and export `appendQuery(url, params)`. It appends non-null values as URL query parameters, preserves existing query parameters and fragments, encodes keys and values, and leaves the URL unchanged for an empty parameter object.

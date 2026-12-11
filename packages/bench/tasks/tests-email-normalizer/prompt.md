@@ -1,0 +1,1 @@
+Add a Node built-in test suite for `normalizeEmail` covering trimming, case normalization, empty input, and non-string input. Do not change the function implementation. Tests must fail if trimming or lowercasing is removed.

@@ -1,0 +1,1 @@
+Implement and export `verifyWebhook(secret, timestamp, body, signature, nowSeconds)`. Accept HMAC-SHA256 hex signatures only when the timestamp is within 300 seconds, compare signatures in constant time, reject malformed or wrong-length signatures, and never throw for invalid input. Sign exactly `${timestamp}.${body}`.

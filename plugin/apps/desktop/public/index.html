@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Notched</title>
+  <meta name="color-scheme" content="light dark" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230F1B30'/%3E%3Cpath d='M7 6H15V9L11 12L15 15V17L11 20L15 23V26H7Z' fill='%23F2EDE4'/%3E%3Cpath d='M25 6H17V9L21 12L17 15V17L21 20L17 23V26H25Z' fill='%235B8DEF'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./views/edition.css" />
+  <link rel="stylesheet" href="./views/overview.css" />
+  <link rel="stylesheet" href="./views/runs.css" />
+  <link rel="stylesheet" href="./views/library.css" />
+  <link rel="stylesheet" href="./views/settings.css" />
+  <link rel="stylesheet" href="./views/connections.css" />
+  <link rel="stylesheet" href="./views/account.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="7" fill="#0F1B30"/><path d="M7 6H15V9L11 12L15 15V17L11 20L15 23V26H7Z" fill="#F2EDE4"/><path d="M25 6H17V9L21 12L17 15V17L21 20L17 23V26H25Z" fill="#5B8DEF"/></svg>
+        <strong>Notched</strong>
+      </div>
+      <nav id="nav" class="nav" aria-label="Main"></nav>
+    </aside>
+    <main class="main">
+      <div id="view" class="view" aria-live="polite"></div>
+    </main>
+  </div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

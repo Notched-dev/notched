@@ -1,0 +1,191 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "feature-acceptance-first-unknown-blocks",
+  "version": "1.0",
+  "displayName": "Feature: Acceptance First, Unsure Blocks",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: acceptance-first features, except the strict judge also blocks when it cannot tell whether a statement holds.",
+    "useCases": [
+      "new-features"
+    ],
+    "tags": [
+      "acceptance",
+      "vertical-slice",
+      "strict-unknown"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, f34d94faae75). The real text is not published."
+    },
+    "scope": {
+      "text": "Stand-in instructions for tests (scope, 41167e51c190). The real text is not published."
+    },
+    "interface-skeptic": {
+      "text": "Stand-in instructions for tests (interface-skeptic, 68ce85d3a5f8). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 5482f5f61f0f). The real text is not published."
+    },
+    "acceptance-guidance": {
+      "text": "Stand-in instructions for tests (acceptance-guidance, bdc9d8b379c7). The real text is not published."
+    },
+    "acceptance-judge": {
+      "text": "Stand-in instructions for tests (acceptance-judge, 25fbff26a841). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no visible capability.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 6,
+        "shorten": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A scopist and an interface skeptic plan one vertical slice with acceptance statements.",
+      "members": [
+        {
+          "persona": "scope",
+          "prompt": "scope",
+          "model": "balanced"
+        },
+        {
+          "persona": "interface-skeptic",
+          "prompt": "interface-skeptic",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 6
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: acceptance statements, a check per statement, smallest slice first.",
+      "prompt": "acceptance-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks changed checks and switched-off tests; nudges unverified claims and repeats.",
+      "rules": {
+        "check-changed": "block",
+        "test-disabled": "block",
+        "skip-verification": "nudge",
+        "repeat-without-change": {
+          "limit": 3
+        }
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "acceptance-report": {
+      "type": "evaluator",
+      "summary": "Checks each acceptance statement against the diff (model judgment); reports only.",
+      "prompt": "acceptance-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "acceptance-block": {
+      "type": "evaluator",
+      "summary": "Checks each acceptance statement (model judgment); blocks when one fails or cannot be told.",
+      "prompt": "acceptance-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "acceptance-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "acceptance-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard",
+  "variantOf": {
+    "id": "feature-acceptance-first",
+    "version": "1.0",
+    "changed": [
+      "blocks.acceptance-block.settings.blocks",
+      "blocks.acceptance-block.summary"
+    ]
+  }
+}

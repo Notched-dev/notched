@@ -1,0 +1,15 @@
+{
+  "name": "@notched/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@notched/checks": "workspace:*",
+    "@notched/contracts": "workspace:*",
+    "@notched/profiles": "workspace:*",
+    "@notched/receipts": "workspace:*",
+    "@notched/rules": "workspace:*",
+    "@notched/verification": "workspace:*"
+  }
+}

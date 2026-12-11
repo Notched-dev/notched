@@ -1,0 +1,1006 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:notched:receipt-schema:2.0",
+  "title": "Notched receipt envelope 2.0",
+  "$comment": "Generated from packages/receipts/src/v2/spec.ts by `pnpm notched receipt schema --out packages/receipts/schema/receipt-2.0.schema.json`. Do not edit by hand. Rules between fields and the reader's compatibility rules are in docs/receipt-format-2.md.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "notched.receipt/2"
+      ]
+    },
+    "receipt": {
+      "$ref": "#/$defs/receipt"
+    },
+    "integrity": {
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "sha256"
+          ]
+        },
+        "canonicalization": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "RFC8785"
+          ]
+        },
+        "digest": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "algorithm",
+        "canonicalization",
+        "digest"
+      ],
+      "additionalProperties": false
+    },
+    "signatures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "issuer": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "notched",
+                  "self-hosted",
+                  "device",
+                  "organization",
+                  "other"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "algorithm": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "ed25519"
+            ]
+          },
+          "signedAt": {
+            "type": "string",
+            "minLength": 1,
+            "format": "date-time",
+            "description": "The issuer's claim of when it signed, covered by the signature. Proven only by a timestamp."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "description": "base64 of the signature bytes."
+          }
+        },
+        "required": [
+          "issuer",
+          "keyId",
+          "algorithm",
+          "signedAt",
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "A detached signature over a signature statement (see statement.ts), which names the receipt's content digest."
+      }
+    },
+    "timestamps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9._-]*$"
+          },
+          "authority": {
+            "type": "string",
+            "minLength": 1
+          },
+          "token": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "kind",
+          "authority",
+          "token"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Reserved: third-party proof of time (for example RFC 3161 tokens) over the content digest. Not produced yet."
+    }
+  },
+  "required": [
+    "format",
+    "receipt",
+    "integrity",
+    "signatures"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "receipt": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^2\\.\\d+$",
+          "description": "2.<minor>. Readers of an older minor follow docs/receipt-format-2.md#compatibility."
+        },
+        "receiptId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "description": "Unique per receipt (one per stop attempt)."
+        },
+        "run": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The run this receipt is about."
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "flowId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Links the runs of one session or task."
+            },
+            "previousReceipt": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "Content digest of this run's previous attempt receipt."
+            }
+          },
+          "required": [
+            "id",
+            "attempt"
+          ],
+          "additionalProperties": false
+        },
+        "producer": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "minLength": 1,
+              "enum": [
+                "notched-core",
+                "notched-hosted"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "version"
+          ],
+          "additionalProperties": false,
+          "description": "The software that composed the receipt. Who vouches for it is said only by signatures."
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "enum": [
+            "local",
+            "hosted",
+            "official-byok",
+            "mixed"
+          ],
+          "description": "Where the run's steps executed: one place, or mixed."
+        },
+        "outcome": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "gated"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "not-checked"
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "enum": [
+                    "no-change",
+                    "no-checks",
+                    "no-gate-step",
+                    "session-ended",
+                    "superseded"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "time": {
+          "type": "object",
+          "properties": {
+            "startedAt": {
+              "type": "string",
+              "minLength": 1,
+              "format": "date-time",
+              "description": "Reported by the producer. Proven only by a timestamp."
+            },
+            "completedAt": {
+              "type": "string",
+              "minLength": 1,
+              "format": "date-time",
+              "description": "Reported by the producer."
+            }
+          },
+          "required": [
+            "startedAt",
+            "completedAt"
+          ],
+          "additionalProperties": false
+        },
+        "agent": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "adapter": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id",
+                "version"
+              ],
+              "additionalProperties": false
+            },
+            "runtimeVersion": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "id",
+            "adapter"
+          ],
+          "additionalProperties": false
+        },
+        "profile": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]*$"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^\\d+\\.\\d+$",
+              "description": "Exact MAJOR.MINOR."
+            },
+            "intensityId": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9._-]*$"
+            },
+            "packageHash": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "description": "SHA-256 of the canonical package. Names the content; does not prove the publisher."
+            },
+            "publisher": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Who the producer believes published it. Proven only by a publisher proof, outside the receipt."
+            }
+          },
+          "required": [
+            "id",
+            "version",
+            "intensityId",
+            "packageHash"
+          ],
+          "additionalProperties": false
+        },
+        "taskContract": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "digest": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "id",
+            "digest"
+          ],
+          "additionalProperties": false
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "parentId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]*$",
+                "description": "What the step was (council, guard, checks, evaluator, claims-review, ...)."
+              },
+              "executor": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "local",
+                  "hosted",
+                  "official-byok"
+                ]
+              },
+              "startedAt": {
+                "type": "string",
+                "minLength": 1,
+                "format": "date-time",
+                "description": "Reported."
+              },
+              "completedAt": {
+                "type": "string",
+                "minLength": 1,
+                "format": "date-time",
+                "description": "Reported."
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNKNOWN"
+                ],
+                "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "inputTokens": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "outputTokens": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "durationMs": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "billing": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "own-key"
+                            },
+                            "costUsd": {
+                              "type": "number",
+                              "minimum": 0
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "plan"
+                            },
+                            "allowanceShare": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Share of the plan's allowance this call used, 0 to 1."
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "unknown"
+                            }
+                          },
+                          "required": [
+                            "kind"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "provider",
+                    "model",
+                    "billing"
+                  ],
+                  "additionalProperties": false,
+                  "description": "One model call a step made. Cost appears only where the user pays the provider directly."
+                }
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "executor",
+              "startedAt",
+              "completedAt",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNKNOWN"
+                ],
+                "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What was found, in words free of secrets and source."
+              },
+              "claim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "status",
+              "summary",
+              "evidenceRefs",
+              "required"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNKNOWN"
+                ],
+                "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What was found, in words free of secrets and source."
+              },
+              "claim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "status",
+              "summary",
+              "evidenceRefs",
+              "required"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "evaluators": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "result": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "status": {
+                    "type": "string",
+                    "minLength": 1,
+                    "enum": [
+                      "PASS",
+                      "FAIL",
+                      "UNKNOWN"
+                    ],
+                    "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+                  },
+                  "summary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What was found, in words free of secrets and source."
+                  },
+                  "claim": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "evidenceRefs": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "id",
+                  "status",
+                  "summary",
+                  "evidenceRefs",
+                  "required"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "result"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "verification": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "PASS",
+                  "FAIL",
+                  "UNKNOWN"
+                ],
+                "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+              },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "description": "What was found, in words free of secrets and source."
+              },
+              "claim": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidenceRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "status",
+              "summary",
+              "evidenceRefs",
+              "required"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Where the producer kept it. The hash, not the ref, identifies the content."
+              },
+              "sha256": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              "mediaType": {
+                "type": "string",
+                "minLength": 1
+              },
+              "keptUntil": {
+                "type": "string",
+                "minLength": 1,
+                "format": "date-time",
+                "description": "When the producer will delete it. After that only the hash remains."
+              },
+              "provenance": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "caller-reported"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "const": "notched-observed"
+                      },
+                      "checkId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "pattern": "^[a-z][a-z0-9._-]*$"
+                      },
+                      "argv": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "status": {
+                        "type": "string",
+                        "minLength": 1,
+                        "enum": [
+                          "PASS",
+                          "FAIL",
+                          "UNKNOWN"
+                        ],
+                        "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+                      },
+                      "exitCode": {
+                        "type": "integer"
+                      },
+                      "unknownReason": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "durationMs": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "outputTruncated": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "checkId",
+                      "argv",
+                      "status",
+                      "durationMs",
+                      "outputTruncated"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "ref",
+              "sha256",
+              "provenance"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "commitments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]*$"
+              },
+              "scheme": {
+                "type": "string",
+                "minLength": 1,
+                "enum": [
+                  "hmac-sha256"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "subject",
+              "scheme",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Salted commitments to content the receipt must not hold (the prompt). The salt stays with the producer, so the receipt can be shared without the content being guessable, and opened later by revealing salt and content."
+        },
+        "gate": {
+          "type": "object",
+          "properties": {
+            "expected": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "enum": [
+                      "requirement",
+                      "rule",
+                      "evaluator",
+                      "verification"
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "source"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "verdict": {
+              "type": "string",
+              "minLength": 1,
+              "enum": [
+                "PASS",
+                "FAIL",
+                "UNKNOWN"
+              ],
+              "description": "PASS, FAIL, or UNKNOWN. UNKNOWN is never success."
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "expected",
+            "verdict",
+            "summary"
+          ],
+          "additionalProperties": false
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9._-]*$"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "code",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          "description": "What this receipt does not establish. Codes are stable; text is for people."
+        },
+        "extensions": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+          },
+          "additionalProperties": {
+            "type": "object"
+          },
+          "description": "Named additions (dotted names, e.g. notched.research). Content is defined by each extension's owner."
+        },
+        "critical": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+          },
+          "description": "Extensions a reader must understand to interpret this receipt."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "receiptId",
+        "run",
+        "producer",
+        "mode",
+        "outcome",
+        "time",
+        "agent",
+        "profile",
+        "steps",
+        "requirements",
+        "rules",
+        "evaluators",
+        "verification",
+        "evidence",
+        "gate",
+        "limitations"
+      ],
+      "additionalProperties": false,
+      "description": "A Notched execution receipt, schema 2.x. Never holds credentials, Profile prompt text, or source."
+    }
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "feature-contract-slices",
+  "version": "1.0",
+  "displayName": "Feature: Contract and Slices",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: no Council: the agent writes a short contract, builds one slice at a time, and a judge writes the walkthrough a reviewer would follow.",
+    "useCases": [
+      "new-features"
+    ],
+    "tags": [
+      "no-council",
+      "walkthrough",
+      "scope"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "contract": {
+      "text": "Stand-in instructions for tests (contract, a5bb8d19ad59). The real text is not published."
+    },
+    "scope-keeper": {
+      "text": "Stand-in instructions for tests (scope-keeper, 4a1af552bb89). The real text is not published."
+    },
+    "walkthrough": {
+      "text": "Stand-in instructions for tests (walkthrough, fe151a256f5e). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation and the session record.",
+      "settings": {
+        "conversationMessages": 8,
+        "shorten": true,
+        "sessionRecord": true
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: write a four-line contract, then one slice at a time with its check.",
+      "prompt": "contract"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks changed checks and switched-off tests; nudges on churn.",
+      "rules": {
+        "check-changed": "block",
+        "test-disabled": "block",
+        "edit-churn": "nudge"
+      }
+    },
+    "scope": {
+      "type": "supervisor-model",
+      "summary": "When a rule flags the run, a model names the files or work outside the contract.",
+      "prompt": "scope-keeper",
+      "model": "balanced",
+      "settings": {
+        "escalateOn": [
+          "edit-churn",
+          "check-changed"
+        ]
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "walkthrough": {
+      "type": "evaluator",
+      "summary": "Writes the reviewer's walkthrough and blocks when the diff cannot support it (model judgment).",
+      "prompt": "walkthrough",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "walkthrough",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "guided",
+      "label": "Guided",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "scope"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "walkthrough",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

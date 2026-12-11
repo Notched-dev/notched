@@ -1,0 +1,29 @@
+{
+  "name": "notched",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Local-first methodology and evidence layer for coding agents",
+  "type": "module",
+  "scripts": {
+    "notched": "tsx apps/cli/src/index.ts",
+    "build:hook": "node scripts/build-hook.mjs",
+    "build:cli": "node scripts/release/cli-bundle.mjs",
+    "release:build": "node scripts/release/build.mjs",
+    "release:installer": "node scripts/release/installer/build-installer.mjs",
+    "release:plugin": "node scripts/release/build-plugin.mjs",
+    "bench:hooks": "node scripts/bench-hooks.mjs",
+    "typecheck": "node scripts/check-hook-build.mjs && tsc --noEmit -p tsconfig.json",
+    "test": "node scripts/check-hook-build.mjs && tsx --import ./scripts/test-isolated-home.mjs --test \"packages/**/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
+    "inspect": "tsx apps/desktop/src/inspect.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.27.7",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

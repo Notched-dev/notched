@@ -1,0 +1,58 @@
+/* Styles for the Library screen. Shared tokens and components live in ../styles.css. */
+
+.lib-in-use { margin: -10px 0 18px; font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.lib-in-use a { font-weight: 600; text-decoration: none; border-bottom: 1px solid var(--line-strong); }
+.lib-in-use a:hover { border-bottom-color: var(--ink); }
+
+.lib-toolbar { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.lib-search .input { width: 100%; padding: 9px 12px; font-size: 14.5px; }
+.lib-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lib-filter select.input { padding: 5px 8px; font-size: 13px; max-width: 220px; }
+.lib-count-row { margin: 14px 2px 10px; }
+
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; padding-bottom: 24px; }
+.lib-none { grid-column: 1 / -1; }
+
+.lib-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 16px 16px 14px;
+  cursor: pointer; transition: box-shadow 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+.lib-card:hover { box-shadow: var(--shadow-lift); border-color: var(--line-strong); }
+.lib-card:active { transform: translateY(1px); }
+.lib-card.is-in-use { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset, var(--shadow); }
+.lib-card-top { display: flex; flex-direction: column; gap: 2px; }
+.lib-card-title { font: 650 16px/1.25 var(--font-display); letter-spacing: -0.01em; color: var(--ink); text-decoration: none; }
+.lib-card-title:hover { text-decoration: underline; }
+.lib-summary { margin: 0; color: var(--ink-2); font-size: 13.5px; flex: 1; }
+.lib-uses { display: flex; flex-wrap: wrap; gap: 6px; min-height: 0; }
+.lib-uses:empty { display: none; }
+
+.lib-levels { display: flex; flex-direction: column; gap: 4px; }
+.lib-level {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 3px 4px 3px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface-2); font-size: 13px;
+}
+.lib-level-name { color: var(--ink); text-decoration: none; font-weight: 600; flex: 1; }
+.lib-level-name:hover { text-decoration: underline; }
+.lib-level.in-use { border-color: var(--accent); background: var(--accent-soft); }
+.lib-level.in-use .ed-mark { padding-right: 8px; }
+.lib-level.cannot-run { border-style: dashed; }
+.lib-level .btn.small { padding: 3px 12px; }
+.ed-mark { font-size: 11px; font-weight: 600; color: var(--accent); }
+.ed-mark.soft { color: var(--ink-3); font-weight: 500; }
+.ed-mark.fail { color: var(--fail); cursor: help; padding-right: 8px; }
+.lib-hook-note { margin-bottom: 12px; color: var(--ink-2); }
+
+.lib-card-foot { display: flex; justify-content: flex-end; }
+
+.lib-build { cursor: default; border-style: dashed; background: transparent; box-shadow: none; }
+.lib-build:hover { box-shadow: none; border-color: var(--line); }
+.lib-build .lib-card-title { color: var(--ink-2); }
+
+@media (max-width: 760px) {
+  .lib-grid { grid-template-columns: 1fr; padding-bottom: 24px; }
+  .lib-filter { flex: 1 1 45%; }
+  .lib-filter select.input { max-width: none; width: 100%; }
+}
+.lib-older { margin: 0; color: var(--ink-3); }
+.lib-card.is-older { opacity: .85; }

@@ -1,0 +1,50 @@
+name: Something went wrong
+description: Notched blocked, missed, crashed or said something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not paste API keys, `.env` files, or source code you cannot share.
+        `notched doctor` never prints keys, but it does print folder paths: edit those out if you prefer.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      placeholder: "The gate said FAIL on a run where the tests pass when I run them myself."
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How Notched is connected
+      options:
+        - The Claude Code plugin
+        - notched install (machine hooks)
+        - Hooks in the project's own .claude/settings.json
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: edition
+    attributes:
+      label: Edition
+      description: The first lines of `/notched:status` (plugin) or `notched status` name it.
+      placeholder: "Notched Core · General · Light"
+  - type: input
+    id: run
+    attributes:
+      label: Run id
+      description: "If it is about one run: its id, from Desktop's Runs screen (`/notched:open`) or the receipt's file name in .notched/claude-code/receipts."
+      placeholder: "7ad9778b-..."
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of notched doctor
+      description: "Run `notched doctor` in the project (from a clone: `pnpm -s notched doctor`). With the plugin, `/notched:status` instead."
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "Windows 11, Node 24.1, Claude Code 2.1.336"

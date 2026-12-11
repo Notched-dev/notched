@@ -1,0 +1,186 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "tests-behaviour-pins",
+  "version": "1.1",
+  "displayName": "Tests: Behaviour Pins",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Adds tests that pin behaviour, proves each one can fail, and keeps the suite deterministic.",
+    "useCases": [
+      "adding-tests"
+    ],
+    "tags": [
+      "mutation-check",
+      "deterministic",
+      "starter"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "description": "For adding tests. A Council of a case designer and a test maintainer picks the cases; the agent breaks the code on purpose once to see each new test fail, then reverts. A judge checks the tests could catch a real change: Standard reports, Strict blocks. Quick skips the Council. A built-in starter Profile, open and free to copy: its prompts are in this file. Not yet measured on Notched's benchmark, so treat it as a method to try, not a proven result."
+  },
+  "prompts": {
+    "triage": {
+      "text": "Decide whether the message asks for tests of code that already exists, rather than new behaviour or a bug fix. Answer yes or no, and name the module or behaviour that should end up covered."
+    },
+    "case-designer": {
+      "text": "List the cases worth testing for this code: the main path, the edges the code already guards, and the failures it is supposed to raise. For each case say what it holds fixed and what a bug would look like. Prefer one clear assertion per case over a broad snapshot. Do not propose tests for private helpers unless a public behaviour cannot be pinned any other way."
+    },
+    "test-maintainer": {
+      "text": "You keep the suite honest and cheap. Prefer the project's existing test style, helpers, and names. Flag any case that would need the network, the real clock, randomness, or production data, and say how to make it deterministic with a fixed input, an injected clock, or a local fixture. Flag any test that duplicates one that already exists."
+    },
+    "judge": {
+      "text": "Merge into an ordered list of tests to add: main path first, then guards and failures. Each case names the behaviour it pins and the file it belongs in. Drop duplicates and anything the user did not ask for."
+    },
+    "test-guidance": {
+      "text": "Read the code before writing a test, then write the test against the behaviour the code is meant to have, not the way it happens to be written. Run it and see it pass. Then break the code on purpose once (delete a line, flip a condition, return an empty value), confirm the test fails, and revert that temporary change before continuing. Leave no temporary edit behind, and paste the failing run and the passing rerun."
+    },
+    "mutation-judge": {
+      "text": "Read the added tests and the agent's pasted runs. FAIL when a test cannot fail: it has no assertion, asserts a value it computes itself, snapshots everything, is skipped or conditional, depends on the clock or the network, or asserts the implementation instead of behaviour. UNKNOWN when you cannot see what the test asserts. PASS otherwise. Quote the lines you relied on."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no tests.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A case designer lists cases; a test maintainer keeps them deterministic and non-duplicated.",
+      "members": [
+        {
+          "persona": "case-designer",
+          "prompt": "case-designer",
+          "model": "balanced"
+        },
+        {
+          "persona": "test-maintainer",
+          "prompt": "test-maintainer",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 6
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: pin behaviour, show the test fail once, then revert the temporary break.",
+      "prompt": "test-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on Notched state edits.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "notched-state": "nudge"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "mutation-report": {
+      "type": "evaluator",
+      "summary": "Checks the added tests can fail (model judgment); reports only.",
+      "prompt": "mutation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "mutation-block": {
+      "type": "evaluator",
+      "summary": "Checks the added tests can fail (model judgment); blocks a test that cannot.",
+      "prompt": "mutation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "quick",
+      "label": "Quick",
+      "onPrompt": [
+        "triage",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mutation-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mutation-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

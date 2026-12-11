@@ -1,0 +1,14 @@
+{
+  "name": "@notched/adapter-claude-code",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@notched/contracts": "workspace:*",
+    "@notched/home": "workspace:*",
+    "@notched/profiles": "workspace:*"
+  }
+}

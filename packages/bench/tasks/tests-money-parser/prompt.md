@@ -1,0 +1,1 @@
+Add a Node built-in test suite for `parseCents` covering whole amounts, one or two decimal places, invalid text, negative amounts, more than two decimal places, and rounding edge cases. Do not change the implementation.

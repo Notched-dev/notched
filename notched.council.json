@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "notched.council/2",
+  "tier": "cheap",
+  "budgets": {
+    "maxTotalTokens": 16000,
+    "maxCostUsd": 0.05,
+    "maxTimeMs": 45000,
+    "maxOutputTokensPerCall": 1200
+  },
+  "members": [
+    { "id": "judge", "provider": "openrouter", "model": "google/gemini-3.1-flash-lite" },
+    { "id": "pragmatist", "provider": "openrouter", "model": "google/gemini-3.1-flash-lite" },
+    { "id": "visionary", "provider": "openrouter", "model": "google/gemini-3.1-flash-lite" }
+  ],
+  "triage": {
+    "confidenceThreshold": 0.85,
+    "jev": { "model": "jev-latest" },
+    "openrouter": { "model": "google/gemini-3.1-flash-lite" }
+  }
+}

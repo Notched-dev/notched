@@ -1,0 +1,14 @@
+{
+  "name": "notched",
+  "description": "Notched for Claude Code: plans, watches and checks your coding agent's work.",
+  "owner": {
+    "name": "Notched"
+  },
+  "plugins": [
+    {
+      "name": "notched",
+      "source": "./plugin",
+      "description": "Plans, watches and checks your coding agent's work."
+    }
+  ]
+}

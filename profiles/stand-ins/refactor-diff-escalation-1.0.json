@@ -1,0 +1,166 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "refactor-diff-escalation",
+  "version": "1.0",
+  "displayName": "Refactor: Diff Escalation",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: behaviour-locked refactoring with a live model that catches drift between steps; the strong model judges the diff only at the stop.",
+    "useCases": [
+      "refactoring"
+    ],
+    "tags": [
+      "behaviour-unchanged",
+      "model-escalation",
+      "drift"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "architect": {
+      "text": "Stand-in instructions for tests (architect, eb85c69984bf). The real text is not published."
+    },
+    "conservative": {
+      "text": "Stand-in instructions for tests (conservative, c0d139827e1e). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, e06950390d89). The real text is not published."
+    },
+    "guidance": {
+      "text": "Stand-in instructions for tests (guidance, 33415930d875). The real text is not published."
+    },
+    "escalation": {
+      "text": "Stand-in instructions for tests (escalation, 16e90d41798b). The real text is not published."
+    },
+    "behaviour-judge": {
+      "text": "Stand-in instructions for tests (behaviour-judge, 33258dfb7309). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the Council the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 6,
+        "shorten": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "An architect plans small steps; a conservative reviewer guards behaviour.",
+      "members": [
+        {
+          "persona": "architect",
+          "prompt": "architect",
+          "model": "balanced"
+        },
+        {
+          "persona": "conservative",
+          "prompt": "conservative",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "balanced"
+      },
+      "settings": {
+        "requirements": "guidance"
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: structure only, tests after each step, undo instead of editing tests.",
+      "prompt": "guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on churn past three edits and on repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "edit-churn": {
+          "action": "nudge",
+          "limit": 3
+        },
+        "repeat-without-change": {
+          "limit": 2
+        }
+      }
+    },
+    "escalate": {
+      "type": "supervisor-model",
+      "summary": "When drift or churn is flagged, a model names the step to undo or the test to run.",
+      "prompt": "escalation",
+      "model": "balanced",
+      "settings": {
+        "escalateOn": [
+          "check-changed",
+          "edit-churn",
+          "repeat-without-change"
+        ]
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "audit": {
+      "type": "evaluator",
+      "summary": "Looks for behaviour or interface changes (model judgment); blocks on a change or when it cannot tell.",
+      "prompt": "behaviour-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "light",
+      "label": "Light",
+      "onPrompt": [],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "plan",
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "audit",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

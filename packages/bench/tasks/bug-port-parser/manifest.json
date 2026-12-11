@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "notched.profile-bench-task/1",
+  "id": "bug-port-parser",
+  "kind": "bug-fixing",
+  "timeLimitSeconds": 120,
+  "promptFile": "prompt.md",
+  "starterDir": "starter",
+  "referenceDir": "reference",
+  "hiddenTestFile": "hidden/acceptance.cjs"
+}

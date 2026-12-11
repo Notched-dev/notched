@@ -1,0 +1,1 @@
+Add and export `retryOnce(operation)`. It calls the async operation once, retries exactly once if the first call rejects, returns the first successful result, and propagates the second failure. Do not retry a fulfilled result.

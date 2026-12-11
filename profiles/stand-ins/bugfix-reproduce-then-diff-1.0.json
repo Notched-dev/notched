@@ -1,0 +1,132 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "bugfix-reproduce-then-diff",
+  "version": "1.0",
+  "displayName": "Bugfix: Reproduce, Then Diff",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: no Council: the agent must reproduce the bug, a model at stop checks repro before and after, and a model at tool unblocks loops.",
+    "useCases": [
+      "bug-fixing"
+    ],
+    "tags": [
+      "reproduction",
+      "no-council",
+      "model-escalation"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "repro-guidance": {
+      "text": "Stand-in instructions for tests (repro-guidance, f639d268dbd6). The real text is not published."
+    },
+    "stuck-inspector": {
+      "text": "Stand-in instructions for tests (stuck-inspector, d0ed3e147be1). The real text is not published."
+    },
+    "repro-verdict": {
+      "text": "Stand-in instructions for tests (repro-verdict, 4cbbb26286a7). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the agent the session record, with long pastes shortened.",
+      "settings": {
+        "conversationMessages": 8,
+        "shorten": true,
+        "sessionRecord": true
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: reproduce with a command anyone can rerun, keep it, fix the cause.",
+      "prompt": "repro-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on churn and repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "edit-churn": "nudge",
+        "repeat-without-change": {
+          "limit": 4
+        }
+      }
+    },
+    "inspect": {
+      "type": "supervisor-model",
+      "summary": "When a rule flags the run, a model names the missing evidence and the next command.",
+      "prompt": "stuck-inspector",
+      "model": "balanced",
+      "settings": {
+        "escalateOn": [
+          "repeat-without-change",
+          "edit-churn"
+        ]
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "repro-verdict": {
+      "type": "evaluator",
+      "summary": "Checks that a failing run was quoted and the same run now passes (model judgment).",
+      "prompt": "repro-verdict",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "verified",
+      "label": "Verified",
+      "onPrompt": [
+        "context",
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "inspect"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "repro-verdict",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

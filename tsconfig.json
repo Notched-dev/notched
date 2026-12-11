@@ -1,0 +1,32 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "baseUrl": ".",
+    "paths": {
+      "@notched/contracts": ["packages/contracts/src/index.ts"],
+      "@notched/checks": ["packages/checks/src/index.ts"],
+      "@notched/models": ["packages/models/src/index.ts"],
+      "@notched/home": ["packages/home/src/index.ts"],
+      "@notched/council": ["packages/council/src/index.ts"],
+      "@notched/supervisor": ["packages/supervisor/src/index.ts"],
+      "@notched/core": ["packages/core/src/index.ts"],
+      "@notched/profiles": ["packages/profiles/src/index.ts"],
+      "@notched/receipts": ["packages/receipts/src/index.ts"],
+      "@notched/rules": ["packages/rules/src/index.ts"],
+      "@notched/verification": ["packages/verification/src/index.ts"],
+      "@notched/adapter-codex": ["packages/adapters/codex/src/index.ts"],
+      "@notched/bench": ["packages/bench/src/index.ts"],
+      "@notched/picker": ["packages/picker/src/index.ts"],
+      "@notched/adapter-claude-code": ["packages/adapters/claude-code/src/index.ts"]
+    },
+    "skipLibCheck": true,
+    "types": ["node"]
+  },
+  "include": ["apps/**/*.ts", "packages/**/*.ts"]
+}
+

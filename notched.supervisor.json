@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "notched.supervisor/1",
+  "provider": "openrouter",
+  "model": "google/gemini-3.1-flash-lite",
+  "budgets": {
+    "maxTotalTokens": 12000,
+    "maxCostUsd": 0.05,
+    "maxTimeMs": 30000,
+    "maxOutputTokens": 2000
+  },
+  "maxDiffChars": 30000
+}

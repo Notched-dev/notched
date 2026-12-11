@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "notched.profile-bench-task/1",
+  "id": "refactor-ranges",
+  "kind": "refactoring",
+  "timeLimitSeconds": 150,
+  "promptFile": "prompt.md",
+  "starterDir": "starter",
+  "referenceDir": "reference",
+  "hiddenTestFile": "hidden/acceptance.cjs"
+}

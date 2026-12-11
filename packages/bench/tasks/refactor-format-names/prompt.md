@@ -1,0 +1,1 @@
+Refactor the duplicated name formatting in `formatUser` and `formatTeam` into one shared exported helper, `formatDisplayName(value, fallback)`, then have both functions use it. Keep all three exports and preserve current output behavior, including missing and whitespace-only names.

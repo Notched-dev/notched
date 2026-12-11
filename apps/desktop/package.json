@@ -1,0 +1,35 @@
+{
+  "name": "@notched/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "description": "Local-first Notched Desktop prototype: a control-center shell around the local Core packages.",
+  "scripts": {
+    "start": "tsx src/cli.ts",
+    "build:server": "node scripts/build-server.mjs",
+    "electron:dev": "node scripts/build-server.mjs && electron .",
+    "package": "node scripts/build-server.mjs && node scripts/package-app.mjs"
+  },
+  "dependencies": {
+    "@notched/adapter-claude-code": "workspace:*",
+    "@notched/adapter-codex": "workspace:*",
+    "@notched/checks": "workspace:*",
+    "@notched/contracts": "workspace:*",
+    "@notched/core": "workspace:*",
+    "@notched/council": "workspace:*",
+    "@notched/home": "workspace:*",
+    "@notched/models": "workspace:*",
+    "@notched/picker": "workspace:*",
+    "@notched/profiles": "workspace:*",
+    "@notched/receipts": "workspace:*",
+    "@notched/rules": "workspace:*",
+    "@notched/supervisor": "workspace:*"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.5.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.19.0"
+  }
+}

@@ -1,0 +1,4 @@
+# Shell scripts run on macOS and Linux: keep LF even when checked out on Windows.
+scripts/release/launchers/notched text eol=lf
+# Shell scripts run through sh, also on macOS and Linux: never CRLF.
+*.sh text eol=lf

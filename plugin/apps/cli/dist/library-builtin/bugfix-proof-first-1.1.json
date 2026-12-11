@@ -1,0 +1,160 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "bugfix-proof-first",
+  "version": "1.1",
+  "displayName": "Bugfix: Proof First",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Fixes a bug only after a failing test proves it, then checks the fix addresses the cause.",
+    "useCases": [
+      "bug-fixing"
+    ],
+    "tags": [
+      "tests-first",
+      "root-cause",
+      "starter"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "description": "For bug fixes. The agent first reproduces the bug with a test that fails; a Council of a reproducer and a skeptic plans the fix; Supervisor stops the agent from switching off tests or editing checks to make them pass. Strict adds a judge at the end that checks the fix reaches the cause, not just the symptom. A built-in starter Profile, open and free to copy: its prompts are in this file. Not yet measured on Notched's benchmark, so treat it as a method to try, not a proven result."
+  },
+  "prompts": {
+    "triage": {
+      "text": "Decide whether the user's message reports a bug that a test or a reproducible command could show. Answer yes or no, and name the run that would show it."
+    },
+    "reproducer": {
+      "text": "You plan bug fixes. The first to-do is always a test or a command that fails because of the bug: name the file, the input, and the exact failure to expect. Then the smallest change that makes it pass. Then any to-do needed to prove no other caller is broken. Keep the plan to five to-dos at most, and say what you are deliberately not investigating."
+    },
+    "skeptic": {
+      "text": "You doubt the obvious explanation. Name two other changes in the code that could produce this same symptom, and add one to-do that rules them out with evidence the agent can collect: a log line, a failing test, or the commit that last touched the file. If the evidence already rules them out, say so and add nothing."
+    },
+    "judge": {
+      "text": "Merge the members' to-dos into one ordered plan. Keep the failing test first. Keep the elimination to-do when the members disagree about the cause, and say which disagreement it settles. Drop anything the user did not ask for."
+    },
+    "fix-guidance": {
+      "text": "Before you change code, write the failing test or command that shows this bug and run it. Paste the failure. Change only the cause that failure points at. Do not disable, skip, loosen, or rename a test to make it pass, and do not change what the project runs as a check. When you think you are done, run the same reproduction again and show it passing."
+    },
+    "cause": {
+      "text": "You are given a failing test, the agent's pasted failure, and the diff. FAIL when the change removes the symptom without addressing the cause the test shows: a widened timeout, a caught-and-ignored error, a skipped or weakened assertion, a retry that hides the fault, or a test changed to match the new code. UNKNOWN when no failing run is quoted. PASS otherwise. Quote the lines you relied on."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message reports no reproducible bug.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A reproducer and a skeptic plan the fix; the first to-do is the failing run.",
+      "members": [
+        {
+          "persona": "reproducer",
+          "prompt": "reproducer",
+          "model": "balanced"
+        },
+        {
+          "persona": "skeptic",
+          "prompt": "skeptic",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: failing run first, then the cause, then fix.",
+      "prompt": "fix-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges after three repeats.",
+      "rules": {
+        "repeat-without-change": {
+          "limit": 3
+        },
+        "test-disabled": "block",
+        "check-changed": "block"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "cause": {
+      "type": "evaluator",
+      "summary": "Checks that the fix addresses the cause the failing run shows (model judgment).",
+      "prompt": "cause",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "cause",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

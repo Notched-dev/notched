@@ -1,0 +1,154 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "bugfix-proof-first-solo-plan",
+  "version": "1.0",
+  "displayName": "Bugfix: Proof First, Solo Plan",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: the proof-first bug fix, planned by one reproducer with no skeptic and no judge.",
+    "useCases": [
+      "bug-fixing"
+    ],
+    "tags": [
+      "tests-first",
+      "solo-plan"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, 12ea4660a07d). The real text is not published."
+    },
+    "reproducer": {
+      "text": "Stand-in instructions for tests (reproducer, 21e273ec13fc). The real text is not published."
+    },
+    "fix-guidance": {
+      "text": "Stand-in instructions for tests (fix-guidance, 5c9d1da26a2b). The real text is not published."
+    },
+    "cause": {
+      "text": "Stand-in instructions for tests (cause, bd1c8a449e2d). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message reports no reproducible bug.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "One reproducer plans the fix; the plan is used as written.",
+      "members": [
+        {
+          "persona": "reproducer",
+          "prompt": "reproducer",
+          "model": "balanced"
+        }
+      ],
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: failing run first, then the cause, then fix.",
+      "prompt": "fix-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges after three repeats.",
+      "rules": {
+        "repeat-without-change": {
+          "limit": 3
+        },
+        "test-disabled": "block",
+        "check-changed": "block"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "cause": {
+      "type": "evaluator",
+      "summary": "Checks that the fix addresses the cause the failing run shows (model judgment).",
+      "prompt": "cause",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "cause",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard",
+  "variantOf": {
+    "id": "bugfix-proof-first",
+    "version": "1.0",
+    "changed": [
+      "prompts.skeptic",
+      "prompts.judge",
+      "blocks.plan.members",
+      "blocks.plan.judge",
+      "blocks.plan.summary"
+    ]
+  }
+}

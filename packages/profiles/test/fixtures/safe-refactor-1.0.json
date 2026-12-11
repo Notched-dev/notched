@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "safe-refactor",
+  "version": "1.0",
+  "displayName": "Safe Refactor",
+  "metadata": {
+    "publisherId": "community",
+    "summary": "Changes structure without changing behaviour.",
+    "useCases": ["refactoring"],
+    "sector": "general"
+  },
+  "prompts": {
+    "architect": { "text": "Plan the refactor in small steps. Each step keeps the tests passing. Name the files each step touches." },
+    "conservative": { "text": "Guard behaviour. Flag any step that changes a public interface, adds a dependency, or touches files outside the plan." },
+    "judge": { "text": "Merge into one ordered plan of small steps, each checked by the tests still passing." },
+    "guidance": { "text": "Do not change behaviour. Add no dependencies. Keep public interfaces unless the user asked to change them." },
+    "behaviour-judge": { "text": "Read the diff. Say FAIL when it changes a public interface or observable behaviour the user did not ask to change; UNKNOWN when you cannot tell; PASS otherwise. Cite the lines." },
+    "dependency-judge": { "text": "The package manifest changed. Say FAIL when a dependency was added or upgraded that the user did not ask for." }
+  },
+  "blocks": {
+    "triage": { "type": "triage", "model": "fast" },
+    "context": { "type": "context", "settings": { "conversationMessages": 6, "shorten": true } },
+    "plan": {
+      "type": "council",
+      "members": [
+        { "persona": "architect", "prompt": "architect", "model": "balanced" },
+        { "persona": "conservative", "prompt": "conservative", "model": "balanced" }
+      ],
+      "judge": { "prompt": "judge", "model": "strong" },
+      "settings": { "requirements": "guidance" }
+    },
+    "guide": { "type": "agent-guidance", "prompt": "guidance" },
+    "watch": { "type": "supervisor-rules", "rules": { "test-disabled": "block", "check-changed": "block", "edit-churn": "nudge" } },
+    "checks": { "type": "checks" },
+    "behaviour-nudge": { "type": "evaluator", "summary": "Looks for behaviour or interface changes (model judgment); reports only.", "prompt": "behaviour-judge", "model": "strong", "settings": { "blocks": "never" } },
+    "behaviour-block": { "type": "evaluator", "summary": "Looks for behaviour or interface changes (model judgment); blocks on a change.", "prompt": "behaviour-judge", "model": "strong", "settings": { "blocks": "fail" } },
+    "dependencies": { "type": "evaluator", "summary": "When the manifest changed, checks no dependency was added (model judgment).", "prompt": "dependency-judge", "model": "balanced", "settings": { "blocks": "fail" } },
+    "gate": { "type": "gate" }
+  },
+  "editions": [
+    { "id": "light", "label": "Light", "onPrompt": [], "onTool": ["watch"], "onStop": ["checks", "gate"] },
+    { "id": "standard", "label": "Standard", "onPrompt": ["triage", "context", "plan", "guide"], "onTool": ["watch"], "onStop": ["checks", { "block": "behaviour-nudge", "when": "checks.passed" }, { "block": "dependencies", "when": "files.changed(package.json)" }, "gate"] },
+    { "id": "strict", "label": "Strict", "onPrompt": ["triage", "context", "plan", "guide"], "onTool": ["watch"], "onStop": ["checks", { "block": "behaviour-block", "when": "checks.passed" }, { "block": "dependencies", "when": "files.changed(package.json)" }, "gate"] }
+  ],
+  "defaultEditionId": "standard"
+}

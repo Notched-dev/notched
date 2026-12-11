@@ -1,0 +1,7 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "packages/adapters/*"
+allowBuilds:
+  esbuild: true
+  electron: true

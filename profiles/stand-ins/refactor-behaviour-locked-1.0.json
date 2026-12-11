@@ -1,0 +1,180 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "refactor-behaviour-locked",
+  "version": "1.0",
+  "displayName": "Refactor: Behaviour Locked",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: refactors in small steps with behaviour locked, an architect and a conservative reviewer planning, and a diff judge guarding interfaces.",
+    "useCases": [
+      "refactoring"
+    ],
+    "tags": [
+      "behaviour-unchanged",
+      "small-steps"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, ab5a8d854149). The real text is not published."
+    },
+    "architect": {
+      "text": "Stand-in instructions for tests (architect, eb85c69984bf). The real text is not published."
+    },
+    "conservative": {
+      "text": "Stand-in instructions for tests (conservative, c0d139827e1e). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, e06950390d89). The real text is not published."
+    },
+    "guidance": {
+      "text": "Stand-in instructions for tests (guidance, 33415930d875). The real text is not published."
+    },
+    "behaviour-judge": {
+      "text": "Stand-in instructions for tests (behaviour-judge, 33258dfb7309). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no structural change.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "An architect plans small steps; a conservative reviewer guards behaviour.",
+      "members": [
+        {
+          "persona": "architect",
+          "prompt": "architect",
+          "model": "balanced"
+        },
+        {
+          "persona": "conservative",
+          "prompt": "conservative",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "guidance"
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: structure only, tests after each step, undo instead of editing tests.",
+      "prompt": "guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on edit churn.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "edit-churn": "nudge"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "behaviour-report": {
+      "type": "evaluator",
+      "summary": "Looks for behaviour or interface changes (model judgment); reports only.",
+      "prompt": "behaviour-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "behaviour-block": {
+      "type": "evaluator",
+      "summary": "Looks for behaviour or interface changes (model judgment); blocks on a change.",
+      "prompt": "behaviour-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "light",
+      "label": "Light",
+      "onPrompt": [],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "behaviour-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "behaviour-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "name": "notched",
+  "version": "0.1.0-dev.202612111447.612fd1a",
+  "builtAt": "2026-12-11T14:47:34.960Z",
+  "builtWith": {
+    "node": "v24.15.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "source": {
+    "commit": "612fd1a8894f0b447673fc1cc6f310acc402baf1",
+    "uncommittedChanges": false
+  },
+  "installRoot": true,
+  "layout": {
+    "cli": "apps/cli/dist/notched.mjs",
+    "hook": "apps/claude-code-hook/dist/hook.mjs",
+    "launchers": []
+  },
+  "desktop": {
+    "included": false
+  },
+  "artifacts": [
+    {
+      "path": "VERSION",
+      "bytes": 31,
+      "sha256": "sha256:ad645893df12e32ffe6ac4c31b64a5a22fbe71e04fd0bc183047f6c1726f73b2"
+    },
+    {
+      "path": "notched.council.json",
+      "bytes": 644,
+      "sha256": "sha256:8f8e3c604ac1faa95e423af2223dfd61a87f33876582105ca2d0be7257ade6ba"
+    },
+    {
+      "path": "notched.supervisor.json",
+      "bytes": 267,
+      "sha256": "sha256:8f83725ab60484d50a6ab3aa7b944f01943340cca5d58e6a89b12dcbc37bde6c"
+    },
+    {
+      "path": "apps/cli/dist/cli-build.json",
+      "bytes": 5667,
+      "sha256": "sha256:a0e2cc4c7bb49bb779b2780a891524152369acd29a0008de85d6009c25b340c0"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/bugfix-proof-first-1.1.json",
+      "bytes": 5576,
+      "sha256": "sha256:efbf7a17acc233f2522cce28e3a949c3e87d8d3c5302dbd901a18cde10337f0c"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/feature-acceptance-first-1.2.json",
+      "bytes": 6494,
+      "sha256": "sha256:90af6b390325b35f7fd173107a81e0a27215e981de58c7716a229df98e8db436"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/general-1.0.json",
+      "bytes": 6732,
+      "sha256": "sha256:09306a7d96c2c68dea51a416d58f8960a7cba2122234d13a9711231e4f06cde6"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/refactor-behaviour-locked-1.1.json",
+      "bytes": 5942,
+      "sha256": "sha256:22246bc7f238c9a4c061c48c7ae7e1671bc59344e463a14b954668dfbdc901e1"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/retired/core-1.0.json",
+      "bytes": 6449,
+      "sha256": "sha256:2d61b5d1bd1436f56a289f50992598e1fd5902109288cb596b0a4ed9cbc947a4"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/retired/core-1.1.json",
+      "bytes": 6754,
+      "sha256": "sha256:c726d7fc35813629ef2aaf2ccbdce8535fa95d6eb7af27f822ec839b7c7842aa"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/security-threat-first-1.1.json",
+      "bytes": 6575,
+      "sha256": "sha256:05e8b0b0723315490867610746ee81d1d31936ceb0fc85496b2f8d8e22d3adf9"
+    },
+    {
+      "path": "apps/cli/dist/library-builtin/tests-behaviour-pins-1.1.json",
+      "bytes": 6299,
+      "sha256": "sha256:ba5a02f57e5b0cc69a486b5ff572197c9390dfee7fc99147c64e451d347d5b41"
+    },
+    {
+      "path": "apps/cli/dist/notched.mjs",
+      "bytes": 368265,
+      "sha256": "sha256:e79857ebc23a7654c026c9d3db769ea2c4c6f89314db8116b4c126a2f67b9392"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/hook-build.json",
+      "bytes": 5834,
+      "sha256": "sha256:dcecc953a36a67c37f4afbfbc623a64d1a57621f757458a6f1d0c63a63b4993c"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/hook.mjs",
+      "bytes": 310892,
+      "sha256": "sha256:5bfa3a47f6277f1b27c592cbe173f63df1695d123b7810da514e9fda6777fb5b"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/bugfix-proof-first-1.1.json",
+      "bytes": 5576,
+      "sha256": "sha256:efbf7a17acc233f2522cce28e3a949c3e87d8d3c5302dbd901a18cde10337f0c"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/feature-acceptance-first-1.2.json",
+      "bytes": 6494,
+      "sha256": "sha256:90af6b390325b35f7fd173107a81e0a27215e981de58c7716a229df98e8db436"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/general-1.0.json",
+      "bytes": 6732,
+      "sha256": "sha256:09306a7d96c2c68dea51a416d58f8960a7cba2122234d13a9711231e4f06cde6"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/refactor-behaviour-locked-1.1.json",
+      "bytes": 5942,
+      "sha256": "sha256:22246bc7f238c9a4c061c48c7ae7e1671bc59344e463a14b954668dfbdc901e1"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/retired/core-1.0.json",
+      "bytes": 6449,
+      "sha256": "sha256:2d61b5d1bd1436f56a289f50992598e1fd5902109288cb596b0a4ed9cbc947a4"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/retired/core-1.1.json",
+      "bytes": 6754,
+      "sha256": "sha256:c726d7fc35813629ef2aaf2ccbdce8535fa95d6eb7af27f822ec839b7c7842aa"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/security-threat-first-1.1.json",
+      "bytes": 6575,
+      "sha256": "sha256:05e8b0b0723315490867610746ee81d1d31936ceb0fc85496b2f8d8e22d3adf9"
+    },
+    {
+      "path": "apps/claude-code-hook/dist/library-builtin/tests-behaviour-pins-1.1.json",
+      "bytes": 6299,
+      "sha256": "sha256:ba5a02f57e5b0cc69a486b5ff572197c9390dfee7fc99147c64e451d347d5b41"
+    }
+  ]
+}

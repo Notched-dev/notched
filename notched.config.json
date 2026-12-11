@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "notched.checks/1",
+  "checks": [
+    {
+      "id": "typecheck",
+      "command": ["pnpm", "typecheck"],
+      "workingDirectory": ".",
+      "timeoutMs": 180000,
+      "supportsRequirements": ["req-typecheck"]
+    },
+    {
+      "id": "test-suite",
+      "command": ["pnpm", "test"],
+      "workingDirectory": ".",
+      "timeoutMs": 180000,
+      "supportsRequirements": ["req-tests-pass"]
+    }
+  ]
+}

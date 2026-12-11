@@ -1,0 +1,177 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "tests-mutation-escalation",
+  "version": "1.0",
+  "displayName": "Tests: Mutation Escalation",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: behaviour-pinned tests with a live model that looks when a test is disabled or the run loops; the strong model judges only at the stop.",
+    "useCases": [
+      "adding-tests"
+    ],
+    "tags": [
+      "mutation-check",
+      "model-escalation",
+      "deterministic"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "triage": {
+      "text": "Stand-in instructions for tests (triage, 7ef2b640fd25). The real text is not published."
+    },
+    "case-designer": {
+      "text": "Stand-in instructions for tests (case-designer, c986131f0c87). The real text is not published."
+    },
+    "test-maintainer": {
+      "text": "Stand-in instructions for tests (test-maintainer, 93584e0b855d). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, 51ede52280d5). The real text is not published."
+    },
+    "test-guidance": {
+      "text": "Stand-in instructions for tests (test-guidance, 2c1906d1c9ed). The real text is not published."
+    },
+    "escalation": {
+      "text": "Stand-in instructions for tests (escalation, 4da12f54863f). The real text is not published."
+    },
+    "mutation-judge": {
+      "text": "Stand-in instructions for tests (mutation-judge, 50ed331e865e). The real text is not published."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no tests.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A case designer lists cases; a test maintainer keeps them deterministic and non-duplicated.",
+      "members": [
+        {
+          "persona": "case-designer",
+          "prompt": "case-designer",
+          "model": "balanced"
+        },
+        {
+          "persona": "test-maintainer",
+          "prompt": "test-maintainer",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "balanced"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: pin behaviour, show the test fail once, then revert the temporary break.",
+      "prompt": "test-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on churn and after two repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "repeat-without-change": {
+          "limit": 2
+        },
+        "edit-churn": "nudge"
+      }
+    },
+    "escalate": {
+      "type": "supervisor-model",
+      "summary": "When a test is disabled or the run loops, a model names the restore or the run.",
+      "prompt": "escalation",
+      "model": "balanced",
+      "settings": {
+        "escalateOn": [
+          "test-disabled",
+          "repeat-without-change"
+        ]
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "mutation": {
+      "type": "evaluator",
+      "summary": "Checks the added tests can fail (model judgment); blocks a test that cannot.",
+      "prompt": "mutation-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "escalate"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mutation",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "tests-from-specs",
+  "version": "1.0",
+  "displayName": "Tests: From Specs",
+  "metadata": {
+    "publisherId": "candidate",
+    "summary": "Candidate: writes tests from the documentation and public interface, not the implementation, and reports where docs and code disagree.",
+    "useCases": [
+      "adding-tests"
+    ],
+    "tags": [
+      "docs-first",
+      "spec-mismatch"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ]
+  },
+  "prompts": {
+    "spec-reader": {
+      "text": "Stand-in instructions for tests (spec-reader, 326c5ec5e07f). The real text is not published."
+    },
+    "implementer-skeptic": {
+      "text": "Stand-in instructions for tests (implementer-skeptic, 1a885296c5cb). The real text is not published."
+    },
+    "judge": {
+      "text": "Stand-in instructions for tests (judge, bf42414bedfd). The real text is not published."
+    },
+    "spec-guidance": {
+      "text": "Stand-in instructions for tests (spec-guidance, e01c26a2b2ed). The real text is not published."
+    },
+    "mismatch-judge": {
+      "text": "Stand-in instructions for tests (mismatch-judge, 8e383baa381c). The real text is not published."
+    }
+  },
+  "blocks": {
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles more of the conversation, shortened, plus the session record.",
+      "settings": {
+        "conversationMessages": 10,
+        "shorten": true,
+        "sessionRecord": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A docs reader and a code skeptic derive tests; disagreements between docs and code surface as tests.",
+      "members": [
+        {
+          "persona": "spec-reader",
+          "prompt": "spec-reader",
+          "model": "balanced"
+        },
+        {
+          "persona": "implementer-skeptic",
+          "prompt": "implementer-skeptic",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 6
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: test the documented behaviour; report a mismatch instead of matching the code.",
+      "prompt": "spec-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "mismatch": {
+      "type": "evaluator",
+      "summary": "Compares added tests, diff, and quoted docs (model judgment); blocks when the docs were bent to the code.",
+      "prompt": "mismatch-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "context",
+        "plan",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "documented",
+      "label": "Documented",
+      "onPrompt": [
+        "context",
+        "plan",
+        "guide"
+      ],
+      "onTool": [
+        "watch"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "mismatch",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}
