@@ -109,7 +109,7 @@ function signInCard() {
       <div class="agent-head">
         <div>
           <h2>Not signed in</h2>
-          <p class="muted small">Sign in on notched.dev with GitHub. No account yet? Signing in is how you ask for early access.</p>
+          <p class="muted small">Sign in on notched.dev with GitHub. A first sign-in makes a free account with a small weekly allowance; no model key needed.</p>
         </div>
         <span class="pill neutral">Not connected</span>
       </div>

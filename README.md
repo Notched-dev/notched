@@ -26,14 +26,18 @@ so and Notched stays out of the way. No account, no installer.
 | Edition | What it adds | Needs |
 | --- | --- | --- |
 | **Light** | At the stop, the project's own checks run; the agent cannot call the work done while they fail. A receipt per run. | Nothing: no key, no cost, no model calls |
-| **Standard** | Council turns each request into a short list of checkable to-dos that guide the agent; Supervisor watches its tool calls | A model key |
-| **Strict** | The agent is held to every to-do, and Supervisor checks its claims against the work before it may finish | A model key |
+| **Standard** | Council turns each request into a short list of checkable to-dos that guide the agent; Supervisor watches its tool calls | A free Notched account, or your own model key |
+| **Strict** | The agent is held to every to-do, and Supervisor checks its claims against the work before it may finish | A free Notched account, or your own model key |
 
-Without a key, Notched starts on Light. For Standard or Strict, add a key in the plugin's settings (the dialog at
-install, or later `/plugin`, then Notched, then Configure options): OpenRouter, Anthropic, OpenAI, Gemini, or any
-OpenAI-compatible address, such as a model running on your machine. Notched chooses models for the key you add, unless
-you turn that off and choose your own. A key added before the first session starts you on Standard; added later, switch
-in the project:
+Without a key, Notched starts on Light. For Standard or Strict, either:
+
+- **Use a free Notched account, no key needed:** run `/notched:open`, sign in with GitHub on the Account page, choose
+  Notched Hosted under "Which models your Profiles use", then run `/notched:standard`. The free plan has a small
+  weekly allowance.
+- **Or add your own key** in the plugin's settings (the dialog at install, or later `/plugin`, then Notched, then
+  Configure options): OpenRouter, Anthropic, OpenAI, Gemini, or any OpenAI-compatible address, such as a model running
+  on your machine. Notched chooses models for the key you add, unless you turn that off and choose your own. A key
+  added before the first session starts you on Standard; added later, switch in the project:
 
 ```
 /notched:standard
@@ -78,11 +82,10 @@ rules, or to write your own Profile, see [Customising Notched](docs/customising.
 - **Keys** stay in Claude Code's settings for sensitive values. Notched never writes them to a file, a log or a
   receipt.
 - **Receipts and run records** stay on your machine: in `.notched/` in each project and in `~/.notched`.
-- **Notched Hosted** (early access, with a Notched token instead of a model key): the same model calls as above go to
+- **Notched Hosted** (a free Notched account instead of a model key): the same model calls as above go to
   Notched's server, which passes each one to a model provider that keeps nothing (zero data retention) and returns
   the answer. The server stores no prompt or answer text and logs none: only that a call was made (which step, which
-  kind of model, how long, how much of your plan it used). Your receipts still stay on your machine. The privacy
-  policy comes with your token.
+  kind of model, how long, how much of your plan it used). Your receipts still stay on your machine.
 
 `/notched:status` and `notched doctor` say which provider and model each step uses.
 
