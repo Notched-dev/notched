@@ -23,6 +23,7 @@ await cp(join(desktopDir, "public"), join(staging, "public"), { recursive: true 
 await cp(join(desktopDir, "..", "..", "packages", "profiles", "library"), join(staging, "library"), { recursive: true });
 await cp(join(desktopDir, "dist", "server.mjs"), join(staging, "dist", "server.mjs"));
 await cp(join(desktopDir, "main.mjs"), join(staging, "main.mjs"));
+await cp(join(desktopDir, "assets"), join(staging, "assets"), { recursive: true });
 await writeFile(
   join(staging, "package.json"),
   `${JSON.stringify({
@@ -50,6 +51,8 @@ const buildPaths = await packager({
   appVersion: manifest.version,
   buildVersion: manifest.version,
   electronVersion: electronManifest.version,
+  // The exe's own icon (Explorer, Start menu, taskbar before the window opens).
+  icon: join(desktopDir, "assets", "icon.ico"),
 });
 
 for (const path of buildPaths) {

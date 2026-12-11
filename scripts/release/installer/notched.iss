@@ -34,6 +34,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile={#SourcePath}\..\..\..\apps\desktop\assets\icon.ico
 ChangesEnvironment=yes
 UninstallDisplayName=Notched {#AppVersion}
 UninstallDisplayIcon={app}\apps\desktop\Notched Desktop-win32-x64\Notched Desktop.exe

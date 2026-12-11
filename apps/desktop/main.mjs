@@ -1,11 +1,14 @@
 // Electron main process for the Notched Desktop prototype.
 // The renderer is a sandboxed, Node-free browser view of the local loopback server; all Core semantics stay in
 // the bundled server module. No preload and no IPC surface are exposed to the page.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, session } from "electron";
 
 const WINDOW_TITLE = "Notched";
+// The Notched mark (assets/icon.png, drawn by scripts/release/icons/make-icons.py) for the window and taskbar.
+const WINDOW_ICON = join(dirname(fileURLToPath(import.meta.url)), "assets", "icon.png");
 
 let mainWindow = null;
 let serverHandle = null;
@@ -89,6 +92,7 @@ function createWindow(origin) {
     minWidth: 1080,
     minHeight: 720,
     backgroundColor: "#0f1b30",
+    ...(existsSync(WINDOW_ICON) ? { icon: WINDOW_ICON } : {}),
     show: false,
     autoHideMenuBar: true,
     webPreferences: {

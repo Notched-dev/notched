@@ -53,6 +53,9 @@ await cp(join(root, "apps", "desktop", "public"), join(plugin, "apps", "desktop"
 await cp(join(templates, "scripts"), join(plugin, "scripts"), { recursive: true });
 await cp(join(templates, "commands"), join(plugin, "commands"), { recursive: true });
 await cp(join(root, "LICENSE"), join(plugin, "LICENSE"));
+// The listing icon for the Claude plugin directory (drawn by scripts/release/icons/make-icons.py).
+await mkdir(join(plugin, ".claude-plugin"), { recursive: true });
+await cp(join(root, "scripts", "release", "icons", "plugin-icon.png"), join(plugin, ".claude-plugin", "icon.png"));
 await writeJson(join(plugin, ".claude-plugin", "plugin.json"), {
   name: "notched",
   version,
