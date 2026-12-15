@@ -6,6 +6,20 @@ Notched runs beside Claude Code. When the agent stops and says the work is finis
 checks first (its tests, its typecheck). If they fail, the agent is told what failed and keeps working. Every run
 ends with a receipt: what was asked, what was checked, and what passed.
 
+It is the part of the loop the agent does not control. The agent writes the code; Notched decides when the work counts
+as done:
+
+- **It checks at the moment the agent says "done"**, inside the session, not later in CI. The failure goes straight
+  back to the agent as its next instruction.
+- **It knows when to stop.** The gate blocks a capped number of times, then lets the run end with a FAIL receipt. No
+  endless retries.
+- **The checker is not the worker.** With Standard and Strict, a separate Council plans checkable to-dos and a
+  Supervisor checks the agent's claims against the actual work. The agent cannot edit Notched's state or its rules.
+- **It leaves evidence.** Every run gets a receipt with the checks, their output and the verdict: PASS, FAIL or
+  UNKNOWN, and UNKNOWN never counts as success.
+- **The rules are versioned.** How a run is supervised is a Profile with a version and a hash, so you can change it,
+  compare runs and improve it over time.
+
 
 ## What it looks like
 

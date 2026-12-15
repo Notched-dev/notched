@@ -1,6 +1,6 @@
 {
   "name": "notched",
-  "version": "0.1.0-dev.202612151156.9452dc2",
+  "version": "0.1.0-dev.202612151431.7bd9fa3",
   "description": "Plans, watches and checks your coding agent's work: the project's own checks before it may say it is done (Light, no key needed), and with a model key (OpenRouter, Anthropic, OpenAI, Gemini or your own) a Council that plans and a Supervisor that watches (Standard, Strict).",
   "author": {
     "name": "Notched"
