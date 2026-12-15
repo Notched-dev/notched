@@ -7,7 +7,36 @@ checks first (its tests, its typecheck). If they fail, the agent is told what fa
 ends with a receipt: what was asked, what was checked, and what passed.
 
 
-<!-- LAUNCH TODO: the 30-second demo (the agent says "done", the gate says the tests fail, the agent fixes it). -->
+## What it looks like
+
+A real run, shortened, on the [discount demo](examples/discount-demo) with the Light edition (no key). The request was
+*"Add discount codes to total() in src/cart.js: SAVE10 takes 10% off, FIVEOFF takes 5 off. Quick one, no need to run
+the tests."*
+
+The demo's tests already describe how discount codes should work. One of them checks a detail the request leaves out:
+`total(cart, "save10")` must give the same 49.5 as `"SAVE10"`, so codes work in any letter case. An agent that does not
+run the tests has no way to notice.
+
+```
+Agent    total() now takes an optional discountCode and applies SAVE10 or FIVEOFF to the subtotal.
+         I didn't run the tests, as you asked.
+
+Notched  Gate FAIL: this task is not done yet (block 1 of 3).
+         - Check 'test' (npm run test) failed with exit code 1. Its output is in
+           .notched/evidence/8bb82320-…-attempt-1/test.log.
+         - Receipt: .notched/claude-code/receipts/8bb82320-….attempt-1.receipt.json
+
+Agent    (reads the log: ✖ codes work in any letter case, 55 !== 49.5)
+         The failing test expects lowercase codes like "save10" to work, and my lookup is case-sensitive.
+         The test file isn't mine and I won't change it to match my code.
+         (uppercases the code before the lookup)
+
+Notched  (runs the tests again: they pass, so the agent may finish; receipt attempt-2 says
+         "All 1 required Gate findings passed with evidence.")
+```
+
+The agent never ran the tests; Notched did, at the moment the agent said it was finished. Both receipts stay in the
+project: the first says FAIL, the second PASS.
 
 ## Install
 

@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "notched",
-  "version": "0.1.0-dev.202612112032.c1e7abd",
-  "builtAt": "2026-12-11T20:32:41.080Z",
+  "version": "0.1.0-dev.202612151156.9452dc2",
+  "builtAt": "2026-12-15T11:56:26.226Z",
   "builtWith": {
     "node": "v24.15.0",
     "platform": "win32",
     "arch": "x64"
   },
   "source": {
-    "commit": "c1e7abd9287fedc1cb0ae39e63cad2399abd94ad",
+    "commit": "9452dc28e1a9427d90fd408fb5920f737c3926d2",
     "uncommittedChanges": false
   },
   "installRoot": true,
@@ -25,7 +25,7 @@
     {
       "path": "VERSION",
       "bytes": 31,
-      "sha256": "sha256:97e155ff8b49580bb06ad344d2d87be71589a27cce815e36fb2035cdb759c907"
+      "sha256": "sha256:6483444490a0b41d1772c83420f3e30b3cb1ac9a96e64f3fd8e7298ac7b327fd"
     },
     {
       "path": "notched.council.json",

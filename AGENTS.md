@@ -35,3 +35,4 @@ Notched is a local-first methodology, supervision, and verification layer for ex
 - It is read-only and never shows keys, Profile instructions, prompt text or raw files. Do not work around that (for
   example by reading `~/.notched` package files or `.env*` directly) to get proprietary text.
 
+
