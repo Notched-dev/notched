@@ -19,8 +19,9 @@ as done:
   for. Different Profiles bring different Councils.
 - **It watches where things go wrong.** Supervisor watches every tool call: fixed rules block edits to Notched's own
   state and skipped verification, and nudge on loops, disabled tests and edit churn. A quick yes/no check asks, at milestones, whether the work is
-  still the task, and on the first edit in a new folder, whether that file is needed for it. [Jev](docs/jev.md)
-  answers when its key is here (in under a second), otherwise Supervisor's fast model. When something is flagged,
+  still the task, and on the first edit in a new folder, whether that file is needed for it. [Jev](docs/jev.md), a
+  yes/no decision model, is recommended for this (under a second, a fraction of a normal model's price) but not
+  required: without its key, Supervisor's fast model answers the same questions, from Hosted or your own key. When something is flagged,
   and once early in every run, a larger model reads the diff so far and steers: advice, or a stop that holds Claude's
   next edit until it has read why. It can also leave its own yes/no questions for the quick check to keep asking.
 - **The checker is not the worker.** At the end, in Strict, Supervisor checks the agent's claims against the actual work: Jev

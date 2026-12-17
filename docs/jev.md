@@ -1,4 +1,11 @@
-# Jev (TypeSafe AI) in Notched
+# Jev
+
+Jev is recommended, not required. Every question Notched asks Jev can be answered by an ordinary model: without a
+Jev key, the Supervisor's fast model (Hosted, or your own OpenRouter, Anthropic, OpenAI, Gemini or local key) takes the
+quick probes and the larger model takes the end-of-run claim check. Jev is the cheap, fast path for yes/no decisions.
+Jev itself is reached with a TypeSafe key (`JEV_API_KEY`); OpenRouter lists only `typesafe/jev-router`, a chat router,
+not the yes/no decision endpoint, so an OpenRouter key does not reach Jev in Notched today.
+ (TypeSafe AI) in Notched
 
 **Status:** Jev runs in three places, each only with a Jev key (`JEV_API_KEY`), and each falls back to the old path when Jev is missing, slow or unsure:
 
