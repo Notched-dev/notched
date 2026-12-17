@@ -23,6 +23,8 @@ as done:
 
 ## What it looks like
 
+![A real run: Claude says it is done without running the tests, Notched runs them and blocks it, Claude fixes its code, the tests pass](docs/media/notched-demo.gif)
+
 A real run, shortened, on the [discount demo](examples/discount-demo) with the Light edition (no key). The request was
 *"Add discount codes to total() in src/cart.js: SAVE10 takes 10% off, FIVEOFF takes 5 off. Quick one, no need to run
 the tests."*
