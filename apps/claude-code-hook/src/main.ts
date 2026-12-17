@@ -32,6 +32,7 @@ import { createProfileSetup } from "./setup.js";
 import { createLiveSupervisor } from "./supervise.js";
 import { createSupervisorModel } from "./supervisorModel.js";
 import { createJevProbe } from "./jevProbe.js";
+import { createSteering } from "./steer.js";
 import { createProfileGuidance } from "./flowRun.js";
 import { hookProjectRoot, isPromptEvent, pluginStepsAside, projectHasOwnNotchedHooks } from "./machine.js";
 import { isNonProjectFolder, recordProjectSeen } from "@notched/home";
@@ -68,6 +69,9 @@ async function main(): Promise<void> {
   const escalate = createSupervisorModel();
   // Jev looks at milestones while Claude works (with a Jev key and to-dos); a confident "this is off task" is a nudge.
   const probe = createJevProbe();
+  // Supervisor's larger model steers: it looks at the diff when a quick probe flags the run (and once at the first
+  // milestone), and can nudge, hold the next step once, or leave questions for the quick probe to watch.
+  const steer = createSteering();
   await runHookProcess(stdin, {
     ...parsed.options,
     stopGate: createCoreStopGate({ gateEveryStop: parsed.extra["--gate-every-stop"] !== undefined }),
@@ -78,7 +82,7 @@ async function main(): Promise<void> {
     // A run with a setup follows its Profile (the adapter checks setup.plan and setup.supervise). A run without one
     // follows this process's flags.
     planRun: async (run, prompt, context) => (run.setup || flags.council ? planner(run, prompt, context) : { requirements: [] }),
-    supervise: async (context) => (context.run.setup || flags.supervise ? escalate(context, await probe(context, await supervisor(context))) : { action: "allow" }),
+    supervise: async (context) => (context.run.setup || flags.supervise ? escalate(context, await steer(context, await probe(context, await supervisor(context)))) : { action: "allow" }),
     // Every ending gets a receipt: gated stops write theirs in the gate, and these endings write a not-checked one.
     onRunEnding: async (run, reason, context) => {
       if (reason === "session-ended") return writeEndingReceipt({ ...context, run, reason: "session-ended" });

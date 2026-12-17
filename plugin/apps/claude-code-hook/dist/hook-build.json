@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceHash": "sha256:f566341ba840a6e916a8a62464733d00d9b62124db0b1c61dc454b164c683a66",
+  "sourceHash": "sha256:01a1d74b6381f4f9ef862309f6dddac8a847d9bc2ee4470cd5aa7adc2b39e467",
   "trackedFiles": [
     "apps/claude-code-hook/package.json",
     "apps/claude-code-hook/src/attribution.ts",
@@ -22,6 +22,7 @@
     "apps/claude-code-hook/src/plan.ts",
     "apps/claude-code-hook/src/planningMisses.ts",
     "apps/claude-code-hook/src/setup.ts",
+    "apps/claude-code-hook/src/steer.ts",
     "apps/claude-code-hook/src/supervise.ts",
     "apps/claude-code-hook/src/supervisorModel.ts",
     "package.json",
