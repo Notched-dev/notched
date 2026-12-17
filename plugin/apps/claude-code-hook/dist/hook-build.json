@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceHash": "sha256:e03f09748ee60f5cea27ad102752d09b5eafd8a25855d20c911576cc82344f45",
+  "sourceHash": "sha256:f2fb3fdb07f24afa4302492e67413dd0aa89704f156dd60003f20adea063ef52",
   "trackedFiles": [
     "apps/claude-code-hook/package.json",
     "apps/claude-code-hook/src/attribution.ts",
@@ -15,6 +15,7 @@
     "apps/claude-code-hook/src/gate.ts",
     "apps/claude-code-hook/src/grounding.ts",
     "apps/claude-code-hook/src/guards.ts",
+    "apps/claude-code-hook/src/jevProbe.ts",
     "apps/claude-code-hook/src/machine.ts",
     "apps/claude-code-hook/src/main.ts",
     "apps/claude-code-hook/src/modelSteps.ts",
@@ -125,6 +126,7 @@
     "packages/supervisor/package.json",
     "packages/supervisor/src/config.ts",
     "packages/supervisor/src/index.ts",
+    "packages/supervisor/src/jevScreen.ts",
     "packages/supervisor/src/supervisor.ts",
     "packages/verification/package.json",
     "packages/verification/src/gate.ts",

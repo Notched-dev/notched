@@ -1,6 +1,12 @@
 # Jev (TypeSafe AI) in Notched
 
-**Status:** `@notched/models` has an early adapter for TypeSafe's System One HTTP API. It supports a single required boolean JSON property, mapped to a Noul question, and exposes the returned probability. It is not a general chat/JSON-schema provider, does not currently report cost, and has not been validated against a live Jev key. See TypeSafe's [System One API reference](https://docs.typesafe.ai/api/system-one) and [quick start](https://docs.typesafe.ai/introduction/quickstart); vendor claims remain unmeasured by Notched.
+**Status:** Jev runs in three places, each only with a Jev key (`JEV_API_KEY`), and each falls back to the old path when Jev is missing, slow or unsure:
+
+1. **Council triage** (at the prompt): one yes/no decision, "does this request ask for a change?". A confident no skips Council.
+2. **Supervisor's milestone probe** (while the agent works, `apps/claude-code-hook/src/jevProbe.ts`): after a test or check command, and every sixth file edit, Jev answers "is the recent work still about this run's to-dos?" from the to-dos and the recorded tool calls (never file contents). A confident no (probability of on-task at or below 0.15) nudges the agent (rule `task-drift`), and a Profile's supervisor-model block can escalate that to a larger model. It never blocks.
+3. **Supervisor's final review** (at the stop, `packages/supervisor/src/jevScreen.ts`): one System One call with a yes/no question per PASS claim, "does the evidence clearly show this requirement done?". Council writes the question: each to-do comes with a `probe`, a yes/no question answerable from the diff whose yes means the to-do is done (for example "Does `total()` in src/cart.js look up SAVE10 and FIVEOFF?"); Jev asks that, or a generic question when the to-do has none. The agent never sees the probe. A confident yes (0.85 or more) confirms the claim without the larger model; everything else goes to the larger model as before. A Jev "no" is never a verdict on its own. The receipt lists the Jev call and says which claims Jev alone confirmed.
+
+Calls go straight to TypeSafe's System One API (`@notched/models` `jevDecisions`, several questions per call). Notched has not yet measured Jev's accuracy on its own questions (a first live check: two true claims 0.95 and 0.96, a false one 0.02); see TypeSafe's [System One API reference](https://docs.typesafe.ai/api/system-one) and [quick start](https://docs.typesafe.ai/introduction/quickstart). Vendor claims remain unmeasured by Notched.
 
 ## What Jev is (per TypeSafe)
 

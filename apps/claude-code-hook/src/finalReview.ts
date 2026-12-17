@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { changedPathsBetween, diffBetween, safeFileName, type HookEventRecord, type PlannedRequirement, type ReportedResult } from "@notched/adapter-claude-code";
 import type { CheckRunResult } from "@notched/checks";
 import type { LocalRunReport } from "@notched/core";
-import { loadSupervisorConfig, superviseRun, supervisorModelFor, type ModelKind, type SupervisorDependencies, type SupervisorFinding, type SupervisorInput, type SupervisorResult } from "@notched/supervisor";
+import { loadSupervisorConfig, screenClaimsWithJev, superviseRun, supervisorModelFor, withoutConfirmed, type JevScreenResult, type ModelKind, type SupervisorDependencies, type SupervisorFinding, type SupervisorInput, type SupervisorResult } from "@notched/supervisor";
 import { loadProviderEnvironment } from "@notched/models";
 import type { ModelCallUsage } from "./modelSteps.js";
 
@@ -15,6 +15,10 @@ import type { ModelCallUsage } from "./modelSteps.js";
  *
  * - `supervisor-contradictions` (always mandatory): FAIL when a claim is contradicted.
  * - `supervisor-verification` (mandatory with `blockOn: "unverified"`): UNKNOWN when a claim is not supported.
+ *
+ * Jev looks first when its key is here: one yes/no question per PASS claim, in one call. Claims Jev confidently sees
+ * done in the evidence are confirmed without the larger model; the rest (unsure, "no", or Jev not answering) go to the
+ * larger model as before. Jev never contradicts a claim by itself.
  *
  * The review is a model judgment. It can catch a claim the evidence conflicts with; it cannot establish that the
  * work is correct, and its SUPPORTED is not proof. A review that cannot run (no key, budget, provider error) is
@@ -47,6 +51,11 @@ export interface FinalReviewInput {
   workingTree: { atStart?: string; atStop?: string };
   /** Replaces the real Supervisor, for tests. */
   review?: typeof superviseRun;
+  /**
+   * Jev's first look. Default: the real one, except when `review` is replaced (tests), where it is off unless given.
+   * `false` turns it off.
+   */
+  jev?: typeof screenClaimsWithJev | false;
   dependencies?: SupervisorDependencies;
 }
 
@@ -64,6 +73,11 @@ export interface FinalReviewOutcome extends Required<Pick<LocalRunReport, "evalu
 export async function runFinalReview(input: FinalReviewInput): Promise<FinalReviewOutcome> {
   const review = input.review ?? superviseRun;
   const supervisorInput = await buildSupervisorInput(input);
+  const jevScreen = input.jev ?? (input.review ? false : screenClaimsWithJev);
+  const jev: JevScreenResult | undefined = jevScreen
+    ? await jevScreen(supervisorInput, { projectRoot: input.projectRoot, probes: Object.fromEntries(input.requirements.flatMap((item) => (item.probe ? [[item.id, item.probe]] : []))), ...(input.dependencies?.getEnvironment ? { getEnvironment: input.dependencies.getEnvironment } : {}) }).catch((error) => ({ ran: false, reason: error instanceof Error ? error.message : String(error), decisions: [], confirmAt: 0 }))
+    : undefined;
+  const confirmedByJev = (jev?.decisions ?? []).filter((item) => item.confirmed);
   let result: SupervisorResult;
   let chosen: ReturnType<typeof supervisorModelFor> | undefined;
   try {
@@ -82,7 +96,13 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
         dependencies = { ...dependencies, config };
       }
     }
-    result = await review(supervisorInput, input.projectRoot, dependencies);
+    result = await review(jev ? withoutConfirmed(supervisorInput, jev) : supervisorInput, input.projectRoot, dependencies);
+    if (result.status === "OK" && confirmedByJev.length > 0) {
+      result = { ...result, findings: [...result.findings, ...confirmedByJev.map((item): SupervisorFinding => ({
+        requirementId: item.requirementId, claimStatus: "PASS", status: "SUPPORTED", evidenceRefs: [],
+        reason: `Jev saw it done in the evidence (probability ${item.probability.toFixed(2)}); the larger model did not need to look.`,
+      }))] };
+    }
   } catch (error) {
     result = { status: "UNKNOWN", findings: [], calls: [], totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, durationMs: 0 }, evidenceTruncated: false, reasons: [`Supervisor failed: ${error instanceof Error ? error.message : String(error)}`] };
   }
@@ -104,6 +124,7 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
     status: result.status,
     findings: result.findings.map(({ requirementId, claimStatus, status, reason, evidenceRefs }) => ({ requirementId, claimStatus, status, reason, evidenceRefs })),
     calls: result.calls,
+    ...(jev ? { jev: { ran: jev.ran, ...(jev.reason ? { reason: jev.reason } : {}), confirmAt: jev.confirmAt, ...(jev.call ? { call: jev.call } : {}), decisions: jev.decisions } } : {}),
     totals: result.totals,
     evidenceTruncated: result.evidenceTruncated,
     reasons: result.reasons,
@@ -125,6 +146,7 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
     "Supervisor's final review is a model judgment over the evidence Notched sent it. It can find a claim the evidence conflicts with; it cannot establish that the work is correct, and SUPPORTED is not proof.",
     ...(input.workingTree.atStart && input.workingTree.atStop ? ["In a shared working tree, the reviewed diff also contains other agents' changes made during this run."] : []),
     ...(result.evidenceTruncated || supervisorInput.evidence.diffTruncated ? ["The review saw a shortened diff or check output."] : []),
+    ...(confirmedByJev.length > 0 ? [`Jev alone confirmed ${confirmedByJev.length} PASS claim(s) (${confirmedByJev.map((item) => item.requirementId).join(", ")}): a quick yes/no model with a confidence, whose accuracy on Notched's questions is not measured yet.`] : []),
   ];
 
   if (result.status !== "OK") {
@@ -134,7 +156,7 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
       evaluators: { planned, results: [evaluatorResult(planned[0]!.id, "UNKNOWN", summary), evaluatorResult(planned[1]!.id, "UNKNOWN", summary)] },
       evidence,
       limitations,
-      review: reviewCalls(result),
+      review: reviewCalls(result, jev),
       reasons: [`${summary} This Profile requires the review, so the stop is not accepted without it. If the reason is a missing key or budget, tell the user.`],
       repeatKey: [`review:${result.status}`],
     };
@@ -173,15 +195,15 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
     limitations,
     reasons,
     findings: result.findings.map(({ requirementId, status, reason }) => ({ requirementId, status, reason })),
-    review: reviewCalls(result),
+    review: reviewCalls(result, jev),
     repeatKey: [...contradicted.map((item) => `contradicted:${item.requirementId}`), ...(input.blockOn === "unverified" ? unverified.map((item) => `unverified:${item.requirementId}`) : [])],
   };
 }
 
-function reviewCalls(result: SupervisorResult): { answered: boolean; calls: ModelCallUsage[] } {
+function reviewCalls(result: SupervisorResult, jev?: JevScreenResult): { answered: boolean; calls: ModelCallUsage[] } {
   return {
     answered: result.status === "OK",
-    calls: result.calls.map((call) => ({
+    calls: [...(jev?.call ? [{ provider: "jev", model: jev.call.model, inputTokens: jev.call.inputTokens, outputTokens: jev.call.outputTokens, durationMs: jev.call.durationMs }] : []), ...result.calls.map((call) => ({
       provider: call.providerId,
       model: call.answeredModelId || call.configuredModelId,
       ...(call.inputTokens !== undefined ? { inputTokens: call.inputTokens } : {}),
@@ -189,7 +211,7 @@ function reviewCalls(result: SupervisorResult): { answered: boolean; calls: Mode
       durationMs: call.durationMs,
       ...(call.costUsd !== undefined ? { costUsd: call.costUsd } : {}),
       ...(call.allowanceShare !== undefined ? { allowanceShare: call.allowanceShare } : {}),
-    })),
+    }))],
   };
 }
 

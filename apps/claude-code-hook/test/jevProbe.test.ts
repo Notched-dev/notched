@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { SuperviseContext } from "@notched/adapter-claude-code";
+import type { jevDecisions } from "@notched/models";
+import { createJevProbe, isMilestone, JEV_PROBE_RULE } from "../src/jevProbe.js";
+
+function context(dir: string, overrides: Partial<SuperviseContext> = {}): SuperviseContext {
+  return {
+    event: "PostToolUse", projectRoot: dir, stateDir: join(dir, "state"), tool: "Bash", toolInput: {}, command: "npm test", events: [],
+    run: { runId: "run-1", requirements: [{ id: "codes", description: "Add discount codes to total()" }] } as never,
+    ...overrides,
+  };
+}
+const withKey = async () => ({ JEV_API_KEY: "test-key" });
+const answering = (probability: number): typeof jevDecisions => async () => ({ probabilities: { on_task: probability }, usage: { inputTokens: 300, outputTokens: 5 }, modelId: "jev-1.14.0" });
+
+test("milestones: a check command, or every sixth file edit; never before a tool runs", () => {
+  const dir = ".";
+  assert.equal(isMilestone(context(dir)), true);
+  assert.equal(isMilestone(context(dir, { command: "pnpm -s typecheck" })), true);
+  assert.equal(isMilestone(context(dir, { command: "ls" })), false);
+  assert.equal(isMilestone(context(dir, { event: "PreToolUse" })), false);
+  const edit = { event: "PostToolUse" as const, tool: "Edit", path: "a.js" };
+  assert.equal(isMilestone(context(dir, { tool: "Edit", path: "a.js", command: "", events: Array(4).fill(edit) })), false);
+  assert.equal(isMilestone(context(dir, { tool: "Edit", path: "a.js", command: "", events: Array(5).fill(edit) })), true);
+});
+
+test("a confident 'off task' is a nudge, recorded as a receipt step; on task or unsure changes nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    const off = await createJevProbe({ getEnvironment: withKey, decide: answering(0.05) })(context(dir), { action: "allow" });
+    assert.equal(off.action, "nudge");
+    assert.equal(off.action === "nudge" && off.rule, JEV_PROBE_RULE);
+    assert.match(off.action === "nudge" ? off.message : "", /'codes'/);
+    for (const probability of [0.9, 0.5, 0.2]) {
+      assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide: answering(probability) })(context(dir), { action: "allow" }), { action: "allow" });
+    }
+    const lines = readFileSync(join(dir, "state", "supervisor-model", "run-1.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(lines.length, 4);
+    assert.equal(lines[0].provider, "jev");
+    assert.equal(lines[0].ok, true);
+    assert.equal(lines[0].probability, 0.05);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no probe without a Jev key, without to-dos, off a milestone, or when a rule already spoke; a failed call changes nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    let calls = 0;
+    const decide: typeof jevDecisions = async () => { calls++; throw new Error("Jev request failed (HTTP 529)."); };
+    const nudge = { action: "nudge" as const, rule: "edit-churn", message: "m" };
+    assert.deepEqual(await createJevProbe({ getEnvironment: async () => ({}), decide })(context(dir), { action: "allow" }), { action: "allow" });
+    assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide })(context(dir, { run: { runId: "run-1", requirements: [] } as never }), { action: "allow" }), { action: "allow" });
+    assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide })(context(dir, { command: "ls" }), { action: "allow" }), { action: "allow" });
+    assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide })(context(dir), nudge), nudge);
+    assert.equal(calls, 0);
+    assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide })(context(dir), { action: "allow" }), { action: "allow" });
+    assert.equal(calls, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

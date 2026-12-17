@@ -642,7 +642,7 @@ function checkedRequirements(items: PlannedRequirement[]): PlannedRequirement[] 
     }
     ids.add(item.id);
   }
-  return items.map(({ id, description }) => ({ id, description: description.trim() }));
+  return items.map(({ id, description, probe }) => ({ id, description: description.trim(), ...(typeof probe === "string" && probe.trim() && probe.length <= 600 ? { probe: probe.trim() } : {}) }));
 }
 
 async function planRequirements(run: InterceptedRun, prompt: string, store: RunStore, options: HookOptions, context: PlanContext, mode: RunSetup["requirements"], at: Date): Promise<string[]> {

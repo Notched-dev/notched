@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceHash": "sha256:a000b67f934a3dc9d8deaad96e6b440966b0e8ccbb0cc831e35a9445c01a965e",
+  "sourceHash": "sha256:0218617caec13ff26a3e610890dbd87018b995644360732ead992043f4298b53",
   "trackedFiles": [
     "apps/cli/package.json",
     "apps/cli/src/doctor.ts",
@@ -126,6 +126,7 @@
     "packages/supervisor/package.json",
     "packages/supervisor/src/config.ts",
     "packages/supervisor/src/index.ts",
+    "packages/supervisor/src/jevScreen.ts",
     "packages/supervisor/src/supervisor.ts",
     "packages/verification/package.json",
     "packages/verification/src/gate.ts",

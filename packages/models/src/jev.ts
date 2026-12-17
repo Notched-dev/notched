@@ -41,6 +41,58 @@ export class JevProvider implements ModelProvider {
   }
 }
 
+export interface JevDecisionsInput {
+  model: string;
+  /** What every question is asked about. Sent as it is: an object is fine and lets questions point at parts of it. */
+  state: unknown;
+  /** Question id → the full yes/no question (ids are not sent to the model as meaning, so each question stands alone). */
+  questions: Record<string, string>;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}
+
+export interface JevDecisionsResult {
+  /** Question id → probability of yes, from 0 to 1. */
+  probabilities: Record<string, number>;
+  usage: { inputTokens: number; outputTokens: number };
+  /** The versioned model that answered (System One may answer an alias with a newer version). */
+  modelId: string;
+}
+
+/**
+ * Several yes/no questions about one state in a single System One call (its `questions` map; each answer is a Noul
+ * probability). The questions are independent; System One bills input tokens only, so sharing the state is cheap.
+ */
+export async function jevDecisions(input: JevDecisionsInput, options: JevOptions = {}): Promise<JevDecisionsResult> {
+  const ids = Object.keys(input.questions);
+  if (ids.length === 0) throw new Error("Jev needs at least one question.");
+  const env = await (options.getEnvironment?.() ?? loadProviderEnvironment(options.projectRoot));
+  if (!env.JEV_API_KEY) throw new Error("JEV_API_KEY is not configured.");
+  const baseUrl = validateBaseUrl(env.JEV_BASE_URL ?? "https://api.typesafe.ai");
+  const questions = Object.fromEntries(ids.map((id) => [id, { type: "noul", instructions: input.questions[id] }]));
+  const response = await requestWithTimeout(options.fetch ?? globalThis.fetch, `${baseUrl}/v1/systemone`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.JEV_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: input.model, state: input.state, questions }),
+  }, input.timeoutMs, input.signal);
+  if (!response.ok) throw providerError("Jev", response.status);
+  const body: unknown = await response.json().catch(() => null);
+  if (!isRecord(body) || !isRecord(body.answers) || !isRecord(body.usage) || !Number.isInteger(body.usage.input_tokens) || !Number.isInteger(body.usage.output_tokens)) {
+    throw new Error("Jev returned an invalid System One response or omitted actual token usage.");
+  }
+  const probabilities: Record<string, number> = {};
+  for (const id of ids) {
+    const answer = body.answers[id];
+    if (!isRecord(answer) || typeof answer.noul !== "number" || answer.noul < 0 || answer.noul > 1) throw new Error(`Jev gave no valid answer to question '${id}'.`);
+    probabilities[id] = answer.noul;
+  }
+  return {
+    probabilities,
+    usage: { inputTokens: body.usage.input_tokens as number, outputTokens: body.usage.output_tokens as number },
+    modelId: typeof body.model === "string" ? body.model : input.model,
+  };
+}
+
 function readSingleBooleanSchema(schema: Record<string, unknown> | undefined): { property: string; instructions: string } {
   if (!schema || schema.type !== "object" || !isRecord(schema.properties) || Object.keys(schema.properties).length !== 1) {
     throw new Error("Jev provider supports only a JSON object schema with one required boolean property; System One is not a general JSON chat endpoint.");

@@ -1477,7 +1477,7 @@ function checkedRequirements(items) {
     }
     ids.add(item.id);
   }
-  return items.map(({ id, description }) => ({ id, description: description.trim() }));
+  return items.map(({ id, description, probe }) => ({ id, description: description.trim(), ...typeof probe === "string" && probe.trim() && probe.length <= 600 ? { probe: probe.trim() } : {} }));
 }
 async function planRequirements(run2, prompt, store, options, context, mode, at) {
   try {
@@ -3892,8 +3892,9 @@ function requirementSchema(name) {
       properties: { requirements: { type: "array", items: { type: "object", additionalProperties: false, properties: {
         id: { type: "string" },
         description: { type: "string" },
-        checkMethod: { type: "string" }
-      }, required: ["id", "description", "checkMethod"] } } },
+        checkMethod: { type: "string" },
+        probe: { type: "string" }
+      }, required: ["id", "description", "checkMethod", "probe"] } } },
       required: ["requirements"]
     }
   };

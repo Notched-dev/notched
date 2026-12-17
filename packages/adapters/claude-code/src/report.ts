@@ -18,6 +18,11 @@ const MAX_SUMMARY = 2000;
 export interface PlannedRequirement {
   id: string;
   description: string;
+  /**
+   * Council's yes/no question for Jev, answerable from the diff, whose yes means this to-do is done. Used by
+   * Supervisor's Jev check at the stop; never shown to the agent, so it cannot write to the question.
+   */
+  probe?: string;
 }
 
 export interface ReportedResult {

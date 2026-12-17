@@ -31,6 +31,7 @@ import { createCouncilPlanner } from "./plan.js";
 import { createProfileSetup } from "./setup.js";
 import { createLiveSupervisor } from "./supervise.js";
 import { createSupervisorModel } from "./supervisorModel.js";
+import { createJevProbe } from "./jevProbe.js";
 import { createProfileGuidance } from "./flowRun.js";
 import { hookProjectRoot, isPromptEvent, pluginStepsAside, projectHasOwnNotchedHooks } from "./machine.js";
 import { isNonProjectFolder, recordProjectSeen } from "@notched/home";
@@ -65,6 +66,8 @@ async function main(): Promise<void> {
   const supervisor = createLiveSupervisor(parsed.options.logDir ? { logDir: parsed.options.logDir } : {});
   // An edition's supervisor-model block: a model looks once when a rule it names flags the run.
   const escalate = createSupervisorModel();
+  // Jev looks at milestones while Claude works (with a Jev key and to-dos); a confident "this is off task" is a nudge.
+  const probe = createJevProbe();
   await runHookProcess(stdin, {
     ...parsed.options,
     stopGate: createCoreStopGate({ gateEveryStop: parsed.extra["--gate-every-stop"] !== undefined }),
@@ -75,7 +78,7 @@ async function main(): Promise<void> {
     // A run with a setup follows its Profile (the adapter checks setup.plan and setup.supervise). A run without one
     // follows this process's flags.
     planRun: async (run, prompt, context) => (run.setup || flags.council ? planner(run, prompt, context) : { requirements: [] }),
-    supervise: async (context) => (context.run.setup || flags.supervise ? escalate(context, await supervisor(context)) : { action: "allow" }),
+    supervise: async (context) => (context.run.setup || flags.supervise ? escalate(context, await probe(context, await supervisor(context))) : { action: "allow" }),
     // Every ending gets a receipt: gated stops write theirs in the gate, and these endings write a not-checked one.
     onRunEnding: async (run, reason, context) => {
       if (reason === "session-ended") return writeEndingReceipt({ ...context, run, reason: "session-ended" });

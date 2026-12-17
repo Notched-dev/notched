@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "notched",
-  "version": "0.1.0-dev.202612171209.ced6544",
-  "builtAt": "2026-12-17T12:09:29.525Z",
+  "version": "0.1.0-dev.202612171346.58886e1",
+  "builtAt": "2026-12-17T13:46:34.892Z",
   "builtWith": {
     "node": "v24.15.0",
     "platform": "win32",
     "arch": "x64"
   },
   "source": {
-    "commit": "ced65444fd2fc025f3c997b81b592ea241f22883",
+    "commit": "58886e14ec69bc95a5c08d8c332d33d7b5b7381c",
     "uncommittedChanges": false
   },
   "installRoot": true,
@@ -25,7 +25,7 @@
     {
       "path": "VERSION",
       "bytes": 31,
-      "sha256": "sha256:22e9f2205c5f79264c5716165db1267a73469d724d3ae2df74df8def8bd41c34"
+      "sha256": "sha256:6a8b89285d4e50ba36581f8188b47f8e1c7b297e20354920d1736cdd49a7f44a"
     },
     {
       "path": "notched.council.json",
@@ -39,8 +39,8 @@
     },
     {
       "path": "apps/cli/dist/cli-build.json",
-      "bytes": 5667,
-      "sha256": "sha256:a0e2cc4c7bb49bb779b2780a891524152369acd29a0008de85d6009c25b340c0"
+      "bytes": 5711,
+      "sha256": "sha256:edce00bc2d96167561b741985c2cecd7303d27f610642d3d202c1834accbc11a"
     },
     {
       "path": "apps/cli/dist/library-builtin/bugfix-proof-first-1.1.json",
@@ -84,18 +84,18 @@
     },
     {
       "path": "apps/cli/dist/notched.mjs",
-      "bytes": 368265,
-      "sha256": "sha256:e79857ebc23a7654c026c9d3db769ea2c4c6f89314db8116b4c126a2f67b9392"
+      "bytes": 368876,
+      "sha256": "sha256:5ba9bc053ecff7c91ee8aaf9c1b7fa928148dddc0c7340bda587d1a06a72eb2f"
     },
     {
       "path": "apps/claude-code-hook/dist/hook-build.json",
-      "bytes": 5834,
-      "sha256": "sha256:dcecc953a36a67c37f4afbfbc623a64d1a57621f757458a6f1d0c63a63b4993c"
+      "bytes": 5923,
+      "sha256": "sha256:ed64ec078500a1f9ffa0daa56b7fdd909b3696875e86c39d7902056bb1bbbe76"
     },
     {
       "path": "apps/claude-code-hook/dist/hook.mjs",
-      "bytes": 310892,
-      "sha256": "sha256:5bfa3a47f6277f1b27c592cbe173f63df1695d123b7810da514e9fda6777fb5b"
+      "bytes": 319033,
+      "sha256": "sha256:a54380063381be2e7eab18720d6140fb8368541e712e4e35095430eae2bc578d"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/bugfix-proof-first-1.1.json",

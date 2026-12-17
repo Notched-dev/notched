@@ -139,3 +139,31 @@ test("the claim check names its Profile step to the Supervisor, and Hosted's 'pr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Jev looks first: claims it confirms skip the larger model, the rest go to it, and the receipt names both", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-final-jev-"));
+  try {
+    let reviewed: string[] = [];
+    const fake = async (input: { claims: Array<{ requirementId: string }> }): Promise<SupervisorResult> => {
+      reviewed = input.claims.map((claim) => claim.requirementId);
+      return { status: "OK", findings: [{ requirementId: "docs", claimStatus: "PASS", status: "CONTRADICTED", reason: "The README did not change.", evidenceRefs: [] }], calls: [], totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, durationMs: 0 }, evidenceTruncated: false, reasons: [] };
+    };
+    const jev = async () => ({ ran: true, confirmAt: 0.85, decisions: [{ requirementId: "codes", probability: 0.95, confirmed: true }, { requirementId: "docs", probability: 0.02, confirmed: false }], call: { model: "jev-1.14.0", inputTokens: 800, outputTokens: 20, durationMs: 400 } });
+    const outcome = await runFinalReview({
+      projectRoot: dir, stateDir: join(dir, "state"), runId: "run-1", attempt: 1, blockOn: "contradicted",
+      requirements: [{ id: "codes", description: "Add codes." }, { id: "docs", description: "Document them." }] as never,
+      claims: [{ requirementId: "codes", status: "PASS", summary: "Added." }, { requirementId: "docs", status: "PASS", summary: "Documented." }] as never,
+      checkRuns: [], events: [], workingTree: {},
+      review: fake as never, jev: jev as never, dependencies: { config: CONFIG, getEnvironment: async () => ({ OPENROUTER_API_KEY: "k" }) },
+    });
+    assert.deepEqual(reviewed, ["docs"], "the larger model sees only what Jev did not confirm");
+    assert.equal(outcome.evaluators.results.find((item) => item.id === "supervisor-contradictions")?.result.status, "FAIL", "a Jev 'no' still needs the larger model to contradict");
+    assert.deepEqual(outcome.findings?.map((item) => [item.requirementId, item.status]), [["docs", "CONTRADICTED"], ["codes", "SUPPORTED"]]);
+    assert.ok(outcome.limitations.some((line) => /Jev alone confirmed 1 PASS claim/.test(line)));
+    assert.equal(outcome.review?.calls[0]?.provider, "jev");
+    const record = JSON.parse(readFileSync(join(dir, "state", "supervisor", "run-1.attempt-1.json"), "utf8"));
+    assert.equal(record.jev.decisions.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

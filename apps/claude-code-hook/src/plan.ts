@@ -196,7 +196,7 @@ ${conversation.text}`
       lines.push(message !== undefined ? "No Council requirement was new work from this message, so it adds no to-dos; the run's to-dos still apply." : "No Council requirement matched the user's message, so this run has no Task Requirements.");
     }
     return {
-      requirements: kept.map((item) => ({ id: item.id, description: `${item.description.trim()} Check: ${item.checkMethod.trim()}` })),
+      requirements: kept.map((item) => ({ id: item.id, description: `${item.description.trim()} Check: ${item.checkMethod.trim()}`, ...(item.probe ? { probe: item.probe } : {}) })),
       contextLines: lines,
     };
   }

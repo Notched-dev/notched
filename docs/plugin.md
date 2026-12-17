@@ -41,7 +41,7 @@ hook and Desktop's server find each other exactly as in a release, plus:
 - **Models follow the keys** (`applyAutoModels` in `@notched/picker`). On a session's start or a prompt, Notched writes
   `~/.notched/notched.council.json` and `notched.supervisor.json` for the first provider with a key, in this order:
   OpenRouter (`google/gemini-3.1-flash-lite`), Anthropic (`claude-haiku-5-5`), OpenAI (`gpt-6-luna`), Gemini
-  (`gemini-3.1-flash-lite`); with a Jev key, Jev answers the quick check first. Without any key it writes the OpenRouter
+  (`gemini-3.1-flash-lite`); with a Jev key, Jev answers the quick check first, probes at milestones while the agent works, and screens the final review's claims (see [Jev](jev.md)). Without any key it writes the OpenRouter
   settings. It remembers hashes of what it wrote (`notched.models-auto.json`) and rewrites the files only while they are
   exactly that and the keys changed. The models are picks for now, about the price of the OpenRouter default, not
   measured; the direct OpenAI and Gemini model names are not checked live.

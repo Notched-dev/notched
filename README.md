@@ -13,8 +13,16 @@ as done:
   back to the agent as its next instruction.
 - **It knows when to stop.** The gate blocks a capped number of times, then lets the run end with a FAIL receipt. No
   endless retries.
-- **The checker is not the worker.** With Standard and Strict, a separate Council plans checkable to-dos and a
-  Supervisor checks the agent's claims against the actual work. The agent cannot edit Notched's state or its rules.
+- **It plans the work.** With Standard and Strict, a Council (a judge, a pragmatist and a visionary, on
+  models separate from the agent) turns each request into a short plan of checkable to-dos, while the agent starts working. A quick
+  check first decides whether the request asks for a change at all, and a grounding check drops to-dos nobody asked
+  for. Different Profiles bring different Councils.
+- **It watches where things go wrong.** Supervisor watches every tool call: fixed rules block edits to Notched's own
+  state and skipped verification, and nudge on loops, disabled tests and edit churn. With a
+  [Jev](docs/jev.md) key, Jev, a fast yes/no model, checks at milestones whether the work is still the task; a
+  larger model is called only when something is flagged, in Profiles that have one.
+- **The checker is not the worker.** At the end, in Strict, Supervisor checks the agent's claims against the actual work: Jev
+  first when its key is here, a larger model only for what Jev is not sure about. The agent cannot edit Notched's state or its rules.
 - **It leaves evidence.** Every run gets a receipt with the checks, their output and the verdict: PASS, FAIL or
   UNKNOWN, and UNKNOWN never counts as success.
 - **The rules are versioned.** How a run is supervised is a Profile with a version and a hash, so you can change it,
@@ -71,8 +79,8 @@ so and Notched stays out of the way. No account, no installer.
 | Edition | What it adds | Needs |
 | --- | --- | --- |
 | **Light** | At the stop, the project's own checks run; the agent cannot call the work done while they fail. A receipt per run. | Nothing: no key, no cost, no model calls |
-| **Standard** | Council turns each request into a short list of checkable to-dos that guide the agent; Supervisor watches its tool calls | A free Notched account, or your own model key |
-| **Strict** | The agent is held to every to-do, and Supervisor checks its claims against the work before it may finish | A free Notched account, or your own model key |
+| **Standard** | Council plans each request as a short list of checkable to-dos that guide the agent; Supervisor watches its tool calls (with Jev at milestones, when its key is here) | A free Notched account, or your own model key |
+| **Strict** | The agent is held to every to-do, and Supervisor checks its claims against the work before it may finish (Jev first when its key is here, a larger model for the rest) | A free Notched account, or your own model key |
 
 Without a key, Notched starts on Light. For Standard or Strict, either:
 
