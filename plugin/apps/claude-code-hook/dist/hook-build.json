@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceHash": "sha256:f2fb3fdb07f24afa4302492e67413dd0aa89704f156dd60003f20adea063ef52",
+  "sourceHash": "sha256:f566341ba840a6e916a8a62464733d00d9b62124db0b1c61dc454b164c683a66",
   "trackedFiles": [
     "apps/claude-code-hook/package.json",
     "apps/claude-code-hook/src/attribution.ts",

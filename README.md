@@ -18,9 +18,10 @@ as done:
   check first decides whether the request asks for a change at all, and a grounding check drops to-dos nobody asked
   for. Different Profiles bring different Councils.
 - **It watches where things go wrong.** Supervisor watches every tool call: fixed rules block edits to Notched's own
-  state and skipped verification, and nudge on loops, disabled tests and edit churn. With a
-  [Jev](docs/jev.md) key, Jev, a fast yes/no model, checks at milestones whether the work is still the task; a
-  larger model is called only when something is flagged, in Profiles that have one.
+  state and skipped verification, and nudge on loops, disabled tests and edit churn. A quick yes/no check asks, at milestones, whether the work is
+  still the task, and on the first edit in a new folder, whether that file is needed for it. [Jev](docs/jev.md)
+  answers when its key is here (in under a second), otherwise Supervisor's fast model; a larger model is called only
+  when something is flagged, in Profiles that have one.
 - **The checker is not the worker.** At the end, in Strict, Supervisor checks the agent's claims against the actual work: Jev
   first when its key is here, a larger model only for what Jev is not sure about. The agent cannot edit Notched's state or its rules.
 - **It leaves evidence.** Every run gets a receipt with the checks, their output and the verdict: PASS, FAIL or

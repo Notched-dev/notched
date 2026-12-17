@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "notched",
-  "version": "0.1.0-dev.202612171346.58886e1",
-  "builtAt": "2026-12-17T13:46:34.892Z",
+  "version": "0.1.0-dev.202612171354.f28d946",
+  "builtAt": "2026-12-17T13:54:48.893Z",
   "builtWith": {
     "node": "v24.15.0",
     "platform": "win32",
     "arch": "x64"
   },
   "source": {
-    "commit": "58886e14ec69bc95a5c08d8c332d33d7b5b7381c",
+    "commit": "f28d9468555c868778660b4997437ece92cd9c11",
     "uncommittedChanges": false
   },
   "installRoot": true,
@@ -25,7 +25,7 @@
     {
       "path": "VERSION",
       "bytes": 31,
-      "sha256": "sha256:6a8b89285d4e50ba36581f8188b47f8e1c7b297e20354920d1736cdd49a7f44a"
+      "sha256": "sha256:b4e93fc5a57ca8ce06ee6e7528b9ba2f92e0b409e8af12d80594c2fb58e37198"
     },
     {
       "path": "notched.council.json",
@@ -90,12 +90,12 @@
     {
       "path": "apps/claude-code-hook/dist/hook-build.json",
       "bytes": 5923,
-      "sha256": "sha256:ed64ec078500a1f9ffa0daa56b7fdd909b3696875e86c39d7902056bb1bbbe76"
+      "sha256": "sha256:2b33b5616a7e14d13c2fa63e2513e27ec7e3760c381b04157219e45d4526f2fd"
     },
     {
       "path": "apps/claude-code-hook/dist/hook.mjs",
-      "bytes": 319033,
-      "sha256": "sha256:a54380063381be2e7eab18720d6140fb8368541e712e4e35095430eae2bc578d"
+      "bytes": 322066,
+      "sha256": "sha256:f850553e1affcbc83a73649dc4c8f402c437b30c6eb24149e2ecaadab8520d64"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/bugfix-proof-first-1.1.json",

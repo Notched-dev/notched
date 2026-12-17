@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { SuperviseContext } from "@notched/adapter-claude-code";
 import type { jevDecisions } from "@notched/models";
-import { createJevProbe, isMilestone, JEV_PROBE_RULE } from "../src/jevProbe.js";
+import { createJevProbe, isMilestone, JEV_PROBE_RULE, newArea, OUTSIDE_TASK_RULE, type ProbeDecider } from "../src/jevProbe.js";
 
 function context(dir: string, overrides: Partial<SuperviseContext> = {}): SuperviseContext {
   return {
@@ -42,13 +42,14 @@ test("a confident 'off task' is a nudge, recorded as a receipt step; on task or 
     assert.equal(lines.length, 4);
     assert.equal(lines[0].provider, "jev");
     assert.equal(lines[0].ok, true);
-    assert.equal(lines[0].probability, 0.05);
+    assert.deepEqual(lines[0].probabilities, { on_task: 0.05 });
+    assert.deepEqual(lines[0].nudged, ["task-drift"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("no probe without a Jev key, without to-dos, off a milestone, or when a rule already spoke; a failed call changes nothing", async () => {
+test("no probe without any key, without to-dos, off a milestone, or when a rule already spoke; a failed call changes nothing", async () => {
   const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
   try {
     let calls = 0;
@@ -61,6 +62,42 @@ test("no probe without a Jev key, without to-dos, off a milestone, or when a rul
     assert.equal(calls, 0);
     assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide })(context(dir), { action: "allow" }), { action: "allow" });
     assert.equal(calls, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("first edit in a new folder asks whether the file is needed; a clear no is an outside-task nudge, from the fallback model without a Jev key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    const earlier = [{ event: "PostToolUse" as const, tool: "Edit", path: "src/cart.js" }] as never[];
+    assert.equal(newArea(context(dir, { tool: "Edit", path: "src/other.js", command: "", events: earlier })), undefined, "same folder");
+    assert.equal(newArea(context(dir, { tool: "Edit", path: ".notched/claude-code/reports/r.json", command: "", events: earlier })), undefined, "Notched's own files");
+    assert.equal(newArea(context(dir, { tool: "Edit", path: "billing/invoice.js", command: "", events: earlier })), "billing/invoice.js");
+
+    let asked: string[] = [];
+    const fallback: ProbeDecider = async ({ questions }) => { asked = Object.keys(questions); return { probabilities: { file_needed: 0 }, provider: "openrouter", model: "vendor/fast", usage: { inputTokens: 200, outputTokens: 5 } }; };
+    const probe = createJevProbe({ getEnvironment: async () => ({}), fallback });
+    const out = await probe(context(dir, { tool: "Edit", path: "billing/invoice.js", command: "", events: earlier }), { action: "allow" });
+    assert.deepEqual(asked, ["file_needed"]);
+    assert.equal(out.action === "nudge" && out.rule, OUTSIDE_TASK_RULE);
+    assert.match(out.action === "nudge" ? out.message : "", /billing\/invoice\.js.*quick model check|quick model check.*billing\/invoice\.js/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each probe rule nudges at most twice per run, then stops asking", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    let calls = 0;
+    const decide = async () => { calls++; return { probabilities: { on_task: 0.01 }, usage: { inputTokens: 1, outputTokens: 1 }, modelId: "jev" }; };
+    const probe = createJevProbe({ getEnvironment: withKey, decide: decide as never });
+    const results = [];
+    for (let i = 0; i < 4; i++) results.push((await probe(context(dir), { action: "allow" })).action);
+    assert.deepEqual(results, ["nudge", "nudge", "allow", "allow"]);
+    assert.equal(calls, 2, "no call once the rule has used its nudges");
+    assert.equal(JEV_PROBE_RULE, "task-drift");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
