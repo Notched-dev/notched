@@ -1,36 +1,31 @@
 # Notched
 
-**Your agent says it's done. Notched checks.**
+**Make your coding agent work like a professional.**
 
-Notched runs beside Claude Code. When the agent stops and says the work is finished, Notched runs your project's own
-checks first (its tests, its typecheck). If they fail, the agent is told what failed and keeps working. Every run
-ends with a receipt: what was asked, what was checked, and what passed.
+Notched runs beside Claude Code and holds it to a method: a **Profile**. A Profile is an open, versioned recipe for a
+kind of work (a bug fix, a feature, a refactor, security work, or General for anything), and it brings its own team:
 
-It is the part of the loop the agent does not control. The agent writes the code; Notched decides when the work counts
-as done:
+- **Its own Council plans.** A small Council on models separate from the agent turns each request into a short plan
+  of checkable to-dos, while the agent starts working. Each Profile has its own: General's is a judge, a pragmatist
+  and a visionary; Security's is a threat modeller and a least-privilege reviewer. A quick check first decides whether
+  the request asks for a change at all, and a grounding check drops to-dos nobody asked for. For each to-do the
+  Council also writes a yes/no question the agent never sees.
+- **Its own Supervisor watches.** Fixed rules block edits to Notched's own state and skipped verification, and nudge
+  on loops, disabled tests and edit churn. The Profile's checker asks quick yes/no questions at milestones (is the
+  work still the task? is this new file needed?). [Jev](docs/jev.md), a yes/no decision model, is recommended for it
+  (under a second, a fraction of a normal model's price) but not required: otherwise the Profile's fast model answers.
+  When something is flagged, the Profile's steering model reads the diff so far and steers the agent with the
+  Profile's method; in Strict it may hold the agent's next edit until it has read why. Steering a run away from a bad
+  direction beats failing it at the end.
+- **Its own gate checks.** When the agent says it is done, Notched runs your project's own checks (tests, typecheck,
+  lint) inside the session. A failure is the agent's next instruction; after a capped number of blocks the run ends
+  with a FAIL instead of looping. In Strict, the agent's claims are checked against the actual work, Jev first.
+- **Every run leaves a receipt**: which Profile, version and hash ran, what was asked, what was checked, and PASS,
+  FAIL or UNKNOWN with the evidence. UNKNOWN never counts as success. The agent cannot edit Notched's state or its
+  rules.
 
-- **It checks at the moment the agent says "done"**, inside the session, not later in CI. The failure goes straight
-  back to the agent as its next instruction.
-- **It knows when to stop.** The gate blocks a capped number of times, then lets the run end with a FAIL receipt. No
-  endless retries.
-- **It plans the work.** With Standard and Strict, a Council (a judge, a pragmatist and a visionary, on
-  models separate from the agent) turns each request into a short plan of checkable to-dos, while the agent starts working. A quick
-  check first decides whether the request asks for a change at all, and a grounding check drops to-dos nobody asked
-  for. Different Profiles bring different Councils.
-- **It watches where things go wrong.** Supervisor watches every tool call: fixed rules block edits to Notched's own
-  state and skipped verification, and nudge on loops, disabled tests and edit churn. A quick yes/no check asks, at milestones, whether the work is
-  still the task, and on the first edit in a new folder, whether that file is needed for it. [Jev](docs/jev.md), a
-  yes/no decision model, is recommended for this (under a second, a fraction of a normal model's price) but not
-  required: without its key, Supervisor's fast model answers the same questions, from Hosted or your own key. When something is flagged,
-  and once early in every run, a larger model reads the diff so far and steers: advice, or a stop that holds Claude's
-  next edit until it has read why. It can also leave its own yes/no questions for the quick check to keep asking.
-- **The checker is not the worker.** At the end, in Strict, Supervisor checks the agent's claims against the actual work: Jev
-  first when its key is here, a larger model only for what Jev is not sure about. The agent cannot edit Notched's state or its rules.
-- **It leaves evidence.** Every run gets a receipt with the checks, their output and the verdict: PASS, FAIL or
-  UNKNOWN, and UNKNOWN never counts as success.
-- **The rules are versioned.** How a run is supervised is a Profile with a version and a hash, so you can change it,
-  compare runs and improve it over time.
-
+Each Profile comes in editions, Light, Standard and Strict, for how much rigor a project wants. Every project starts on
+General; the [library](#profiles) has the others, and the models each step uses are part of the Profile.
 
 ## What it looks like
 
@@ -82,8 +77,8 @@ so and Notched stays out of the way. No account, no installer.
 | Edition | What it adds | Needs |
 | --- | --- | --- |
 | **Light** | At the stop, the project's own checks run; the agent cannot call the work done while they fail. A receipt per run. | Nothing: no key, no cost, no model calls |
-| **Standard** | Council plans each request as a short list of checkable to-dos that guide the agent; Supervisor watches its tool calls (with Jev at milestones, when its key is here) | A free Notched account, or your own model key |
-| **Strict** | The agent is held to every to-do, and Supervisor checks its claims against the work before it may finish (Jev first when its key is here, a larger model for the rest) | A free Notched account, or your own model key |
+| **Standard** | The Profile's Council plans each request as checkable to-dos that guide the agent; Supervisor watches, its checker asks quick questions at milestones, and its steering model advises when the work drifts | A free Notched account, or your own model key |
+| **Strict** | The agent is held to every to-do; a stronger steering model may stop it to change course; its claims are checked against the work before it may finish (Jev first, a larger model for the rest) | A free Notched account, or your own model key |
 
 Without a key, Notched starts on Light. For Standard or Strict, either:
 
