@@ -1,13 +1,284 @@
 // Bundled from apps/desktop/src/server.ts by scripts/build-server.mjs. Rebuild, do not edit.
 
-// src/server.ts
-import { createServer } from "node:http";
+// ../../packages/home/src/index.ts
+import { existsSync, statSync } from "node:fs";
+import { mkdir as mkdir3, readFile as readFile3, rename as rename3, rm, writeFile as writeFile3 } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, join as join3, resolve as resolve2 } from "node:path";
 
-// src/hostedAccount.ts
-import { spawn as spawn2 } from "node:child_process";
-import { createHash as createHash6, randomBytes } from "node:crypto";
-import { hostname } from "node:os";
-import { join as join21 } from "node:path";
+// ../../packages/home/src/projectNotes.ts
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+var run = promisify(execFile);
+var PROJECT_NOTES_SCHEMA = "notched.project-notes/1";
+var NOTE_KINDS = ["check", "drift", "hotspot", "layout", "correction"];
+var FADE_AFTER_DAYS = 30;
+function normalizeRemote(url) {
+  const trimmed = url.trim();
+  if (!trimmed) return void 0;
+  const scp = /^[^@/\s]+@([^:/\s]+):(.+)$/.exec(trimmed);
+  let host;
+  let path;
+  if (scp) {
+    host = scp[1];
+    path = scp[2];
+  } else {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "file:") return void 0;
+      host = parsed.hostname;
+      path = parsed.pathname;
+    } catch {
+      return void 0;
+    }
+  }
+  path = path.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+  return path ? `${host.toLowerCase()}/${path}` : void 0;
+}
+async function identifyProject(projectRoot) {
+  const git = async (args) => (await run("git", args, { cwd: projectRoot, timeout: 3e3, windowsHide: true })).stdout.trim();
+  const lastPath = resolve(projectRoot);
+  const id = (key3) => createHash("sha256").update(key3).digest("hex").slice(0, 16);
+  const remote = normalizeRemote(await git(["remote", "get-url", "origin"]).catch(() => ""));
+  if (remote) return { by: "remote", key: remote, lastPath, id: id(`remote:${remote}`) };
+  const common = await git(["rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => "");
+  if (common) {
+    const key3 = projectKey(common);
+    return { by: "git-common-dir", key: key3, lastPath, id: id(`git:${key3}`) };
+  }
+  const key2 = projectKey(projectRoot);
+  return { by: "folder", key: key2, lastPath, id: id(`folder:${key2}`) };
+}
+function projectNotesPath(projectId, environment = process.env) {
+  if (!/^[0-9a-f]{16}$/.test(projectId)) throw new Error("not a project id");
+  return join(notchedHome(environment), "projects", projectId, "notes.json");
+}
+async function readProjectNotes(projectRoot, options = {}) {
+  const project = await identifyProject(projectRoot);
+  const file = await readNotesFile(projectNotesPath(project.id, options.environment));
+  return file ? fresh(file.notes, options.now ?? /* @__PURE__ */ new Date()) : [];
+}
+async function readNotesFile(path) {
+  try {
+    const value = JSON.parse((await readFile(path, "utf8")).replace(/^\uFEFF/, ""));
+    if (value?.schema !== PROJECT_NOTES_SCHEMA || !Array.isArray(value.notes)) return void 0;
+    return { ...value, notes: value.notes.filter((note) => note && typeof note.id === "string" && NOTE_KINDS.includes(note.kind) && typeof note.text === "string" && typeof note.lastSeen === "string") };
+  } catch {
+    return void 0;
+  }
+}
+function fresh(notes, now) {
+  const cutoff = now.getTime() - FADE_AFTER_DAYS * 864e5;
+  return notes.filter((note) => note.pinned || Date.parse(note.lastSeen) >= cutoff);
+}
+async function forgetProjectNote(projectRoot, id, options = {}) {
+  return changeNote(projectRoot, id, "forget", options);
+}
+async function keepProjectNote(projectRoot, id, options = {}) {
+  return changeNote(projectRoot, id, "keep", options);
+}
+async function changeNote(projectRoot, id, action, options) {
+  const project = await identifyProject(projectRoot);
+  const path = projectNotesPath(project.id, options.environment);
+  const file = await readNotesFile(path);
+  if (!file || !file.notes.some((note) => note.id === id)) return false;
+  const target = file.notes.find((note) => note.id === id);
+  const next = action === "keep" ? { ...file, notes: file.notes.map((note) => note.id === id ? (({ suggested: _s, ...rest }) => ({ ...rest, pinned: true, source: "you" }))(note) : note) } : { ...file, notes: file.notes.filter((note) => note.id !== id), ...target.suggested ? { dismissed: [...file.dismissed ?? [], id].slice(-200) } : {} };
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(next, null, 2)}
+`, "utf8");
+  await rename(temporary, path);
+  return true;
+}
+function noteShownToModels(note) {
+  return !note.suggested && (note.kind !== "hotspot" || note.count >= 2);
+}
+
+// ../../packages/home/src/approvals.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
+import { mkdir as mkdir2, readdir, readFile as readFile2, rename as rename2, writeFile as writeFile2 } from "node:fs/promises";
+import { join as join2 } from "node:path";
+var APPROVALS_SCHEMA = "notched.approvals/1";
+var APPROVAL_MINUTES = 10;
+var MAX_KEPT = 50;
+function approvalsDir(environment) {
+  return join2(notchedHome(environment), "approvals");
+}
+async function readFileFor(projectId, environment) {
+  try {
+    const value = JSON.parse(await readFile2(join2(approvalsDir(environment), `${projectId}.json`), "utf8"));
+    return value?.schema === APPROVALS_SCHEMA && Array.isArray(value.requests) ? value : { schema: APPROVALS_SCHEMA, requests: [] };
+  } catch {
+    return { schema: APPROVALS_SCHEMA, requests: [] };
+  }
+}
+async function writeFileFor(projectId, file, environment) {
+  if (!/^[0-9a-f]{16}$/.test(projectId)) throw new Error("not a project id");
+  const dir = approvalsDir(environment);
+  await mkdir2(dir, { recursive: true });
+  const path = join2(dir, `${projectId}.json`);
+  const temporary = `${path}.${randomUUID2()}.tmp`;
+  await writeFile2(temporary, `${JSON.stringify({ ...file, requests: file.requests.slice(-MAX_KEPT) }, null, 2)}
+`, "utf8");
+  await rename2(temporary, path);
+}
+async function listApprovals(options = {}) {
+  const environment = options.environment ?? process.env;
+  let names = [];
+  try {
+    names = (await readdir(approvalsDir(environment))).filter((name) => /^[0-9a-f]{16}\.json$/.test(name));
+  } catch {
+    return [];
+  }
+  const all = (await Promise.all(names.map((name) => readFileFor(name.slice(0, 16), environment)))).flatMap((file) => file.requests);
+  return all.sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+}
+async function decideApproval(projectId, id, decision, options = {}) {
+  const environment = options.environment ?? process.env;
+  const now = options.now ?? /* @__PURE__ */ new Date();
+  const file = await readFileFor(projectId, environment);
+  const found = file.requests.find((item) => item.id === id && item.status === "pending");
+  if (!found) return void 0;
+  const decided = { ...found, status: decision === "allow" ? "allowed" : "denied", decidedAt: now.toISOString(), ...decision === "allow" ? { expiresAt: new Date(now.getTime() + APPROVAL_MINUTES * 6e4).toISOString() } : {} };
+  await writeFileFor(projectId, { ...file, requests: file.requests.map((item) => item.id === id ? decided : item) }, environment);
+  return decided;
+}
+
+// ../../packages/home/src/index.ts
+var NOTCHED_HOME_VARIABLE = "NOTCHED_HOME";
+function notchedHome(environment = process.env) {
+  const configured = environment[NOTCHED_HOME_VARIABLE];
+  return configured && configured.trim() ? resolve2(configured) : join3(homedir(), ".notched");
+}
+function findConfigFile(projectRoot, fileName, environment = process.env) {
+  const inProject = resolve2(projectRoot, fileName);
+  if (isFile(inProject)) return { path: inProject, source: "project" };
+  const onMachine = join3(notchedHome(environment), fileName);
+  if (isFile(onMachine)) return { path: onMachine, source: "machine" };
+  return void 0;
+}
+var PROFILE_SETTINGS_FOLDER = "profile-settings";
+var PROFILE_ID = /^[a-z][a-z0-9._-]{0,127}$/;
+function profileSettingsPath(profileId, environment = process.env) {
+  if (!PROFILE_ID.test(profileId)) return void 0;
+  return join3(notchedHome(environment), PROFILE_SETTINGS_FOLDER, `${profileId}.json`);
+}
+var PROFILE_SETTINGS_SCHEMA = "notched.profile-settings/1";
+async function readProfileSettings(profileId, environment = process.env) {
+  const path = profileSettingsPath(profileId, environment);
+  if (!path || !isFile(path)) return void 0;
+  const text4 = await readFile3(path, "utf8");
+  let value;
+  try {
+    value = JSON.parse(text4.replace(/^﻿/, ""));
+  } catch {
+    throw new Error(`${path} is not valid JSON.`);
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${path} must be a JSON object.`);
+  const record6 = value;
+  if (record6.schemaVersion !== PROFILE_SETTINGS_SCHEMA) throw new Error(`${path}: schemaVersion must be '${PROFILE_SETTINGS_SCHEMA}'.`);
+  const extra = Object.keys(record6).filter((key2) => !["schemaVersion", "council", "supervisor"].includes(key2));
+  if (extra.length) throw new Error(`${path}: ${extra.join(", ")} ${extra.length === 1 ? "is" : "are"} not permitted.`);
+  return { path, ...record6.council !== void 0 ? { council: record6.council } : {}, ...record6.supervisor !== void 0 ? { supervisor: record6.supervisor } : {} };
+}
+function projectKey(projectRoot) {
+  const path = resolve2(projectRoot).replaceAll("\\", "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? path.toLowerCase() : path;
+}
+function isFile(path) {
+  try {
+    return existsSync(path) && statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function isNonProjectFolder(projectRoot, environment = process.env, home = homedir()) {
+  const folder = normalizeFolder(projectRoot);
+  if (folder === normalizeFolder(home)) return true;
+  if (normalizeFolder(dirname(resolve2(projectRoot))) === folder) return true;
+  const notched = normalizeFolder(notchedHome(environment));
+  return folder === notched || folder.startsWith(`${notched}/`);
+}
+function normalizeFolder(path) {
+  const value = resolve2(path).replaceAll("\\", "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? value.toLowerCase() : value;
+}
+function claudeUserConfigDir(environment = process.env) {
+  const configured = environment.CLAUDE_CONFIG_DIR;
+  return configured && configured.trim() ? resolve2(configured) : join3(homedir(), ".claude");
+}
+var SEEN_PROJECTS_FILE = "seen-projects.json";
+var SEEN_PROJECTS_SCHEMA = "notched.seen-projects/1";
+async function readSeenProjects(environment = process.env) {
+  let value;
+  try {
+    value = JSON.parse(await readFile3(join3(notchedHome(environment), SEEN_PROJECTS_FILE), "utf8"));
+  } catch {
+    return [];
+  }
+  if (typeof value !== "object" || value === null || value.schemaVersion !== SEEN_PROJECTS_SCHEMA) return [];
+  const projects = value.projects;
+  if (typeof projects !== "object" || projects === null) return [];
+  return Object.values(projects).filter((item) => typeof item === "object" && item !== null && typeof item.path === "string" && typeof item.lastRunAt === "string").map((item) => ({ path: item.path, lastRunAt: item.lastRunAt })).sort((a, b) => b.lastRunAt.localeCompare(a.lastRunAt));
+}
+
+// src/approvalsView.ts
+var KIND = "approval-decide";
+async function readApprovalsView() {
+  const all = await listApprovals();
+  const now = Date.now();
+  return {
+    minutes: APPROVAL_MINUTES,
+    pending: all.filter((item) => item.status === "pending").map(view),
+    recent: all.filter((item) => item.status !== "pending").slice(0, 5).map((item) => ({ ...view(item), status: item.status === "allowed" && item.expiresAt && Date.parse(item.expiresAt) <= now ? "expired" : item.status }))
+  };
+}
+function view(item) {
+  return { id: item.id, project: item.projectPath, runId: item.runId, path: item.path, reason: item.reason, requestedAt: item.requestedAt, status: item.status, ...item.expiresAt ? { expiresAt: item.expiresAt } : {} };
+}
+var approvalRoutes = async (url, method, request, response, helpers) => {
+  if (url.pathname === "/api/approvals" && method === "GET") {
+    helpers.sendJson(response, 200, await readApprovalsView());
+    return true;
+  }
+  if (url.pathname === "/api/approvals/preview" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    const id = body?.["id"];
+    const decision = body?.["decision"];
+    if (typeof id !== "string" || decision !== "allow" && decision !== "deny") throw helpers.fail(400, "id and decision (allow or deny) are required.");
+    const found = (await listApprovals()).find((item) => item.id === id && item.status === "pending");
+    if (!found) throw helpers.fail(404, "That request is no longer waiting.");
+    helpers.sendJson(response, 200, {
+      token: helpers.previews.remember(KIND, { projectId: found.projectId, id, decision }),
+      change: decision === "allow" ? `The agent may make this change to ${found.path} for ${APPROVAL_MINUTES} minutes, in this run only. It is recorded with the run.` : "The change stays blocked."
+    });
+    return true;
+  }
+  if (url.pathname === "/api/approvals/apply" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    if (body?.["confirm"] !== true || typeof body["token"] !== "string") throw helpers.fail(400, "Deciding needs a preview token and confirm:true.");
+    const plan = helpers.previews.take(KIND, body["token"]);
+    if (!plan) throw helpers.fail(400, "Unknown, expired, or already used preview token. Preview again.");
+    await decideApproval(plan.projectId, plan.id, plan.decision);
+    helpers.sendJson(response, 200, await readApprovalsView());
+    return true;
+  }
+  return false;
+};
+
+// src/projectNotesView.ts
+import { basename as basename2 } from "node:path";
+
+// src/receiptsList.ts
+import { readdir as readdir7, stat as stat3 } from "node:fs/promises";
+import { join as join24, resolve as resolve9 } from "node:path";
+
+// src/runDetail.ts
+import { readFile as readFile20, readdir as readdir6, realpath as realpath2, stat as stat2 } from "node:fs/promises";
+import { isAbsolute as isAbsolute2, join as join22, relative as relative3, resolve as resolve8, sep as sep2 } from "node:path";
 
 // ../../packages/adapters/claude-code/src/args.ts
 function parseHookArgs(argv, passthrough = {}) {
@@ -40,8 +311,8 @@ function parseHookArgs(argv, passthrough = {}) {
 }
 
 // ../../packages/adapters/claude-code/src/council.ts
-import { mkdir as mkdir2, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { mkdir as mkdir5, readFile as readFile5, writeFile as writeFile5 } from "node:fs/promises";
+import { join as join5 } from "node:path";
 
 // ../../packages/adapters/claude-code/src/hookInput.ts
 var HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd"];
@@ -90,9 +361,9 @@ function isRecord(value) {
 }
 
 // ../../packages/adapters/claude-code/src/run.ts
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { mkdir as mkdir4, readFile as readFile4, rename as rename4, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
+import { dirname as dirname2, join as join4 } from "node:path";
 var RUN_SCHEMA = "notched.claude-code.run/1";
 var SESSION_SCHEMA = "notched.claude-code.session/1";
 var RunStore = class {
@@ -121,9 +392,9 @@ var RunStore = class {
       runIds: []
     };
     if (session.activeRunId) await this.endRunById(session.activeRunId, "superseded", at);
-    const run2 = {
+    const run4 = {
       schema: RUN_SCHEMA,
-      runId: randomUUID(),
+      runId: randomUUID3(),
       flowId: session.flowId,
       sessionId,
       status: "active",
@@ -131,9 +402,9 @@ var RunStore = class {
       prompt,
       ...treeAtStart ? { treeAtStart } : {}
     };
-    await writeJsonAtomic(this.runPath(run2.runId), run2);
-    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run2.runId, runIds: [...session.runIds, run2.runId] });
-    return run2;
+    await writeJsonAtomic(this.runPath(run4.runId), run4);
+    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run4.runId, runIds: [...session.runIds, run4.runId] });
+    return run4;
   }
   /**
    * For a prompt that is only a background task's result (not the user's words): the run it belongs to. That is the
@@ -145,19 +416,19 @@ var RunStore = class {
     const session = await this.loadSession(sessionId);
     if (!session) return void 0;
     const runId = session.activeRunId ?? session.runIds.at(-1);
-    const run2 = runId ? await this.loadRun(runId) : void 0;
-    if (!run2) return void 0;
-    const continuedAt = [...run2.continuedAt ?? [], at.toISOString()];
-    if (run2.status === "active") {
-      const updated = { ...run2, continuedAt };
-      await writeJsonAtomic(this.runPath(run2.runId), updated);
+    const run4 = runId ? await this.loadRun(runId) : void 0;
+    if (!run4) return void 0;
+    const continuedAt = [...run4.continuedAt ?? [], at.toISOString()];
+    if (run4.status === "active") {
+      const updated = { ...run4, continuedAt };
+      await writeJsonAtomic(this.runPath(run4.runId), updated);
       return { run: updated, reopened: false };
     }
-    if (run2.endReason !== "stopped") return void 0;
-    const { endedAt: _endedAt, endReason: _endReason, ...rest } = run2;
+    if (run4.endReason !== "stopped") return void 0;
+    const { endedAt: _endedAt, endReason: _endReason, ...rest } = run4;
     const reopened = { ...rest, status: "active", continuedAt };
-    await writeJsonAtomic(this.runPath(run2.runId), reopened);
-    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run2.runId });
+    await writeJsonAtomic(this.runPath(run4.runId), reopened);
+    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run4.runId });
     return { run: reopened, reopened: true };
   }
   /**
@@ -165,10 +436,10 @@ var RunStore = class {
    * Undefined when no run is active (the agent had already stopped), so the caller starts a new run as usual.
    */
   async addMessage(sessionId, prompt, at) {
-    const run2 = await this.activeRun(sessionId);
-    if (!run2 || run2.status !== "active") return void 0;
-    const updated = { ...run2, messages: [...run2.messages ?? [], { at: at.toISOString(), ...prompt, requirementIds: [] }] };
-    await writeJsonAtomic(this.runPath(run2.runId), updated);
+    const run4 = await this.activeRun(sessionId);
+    if (!run4 || run4.status !== "active") return void 0;
+    const updated = { ...run4, messages: [...run4.messages ?? [], { at: at.toISOString(), ...prompt, requirementIds: [] }] };
+    await writeJsonAtomic(this.runPath(run4.runId), updated);
     return updated;
   }
   /**
@@ -176,18 +447,18 @@ var RunStore = class {
    * a numbered suffix, so the report and the gate keep each to-do apart. Returns the run and the added to-dos as stored.
    */
   async addMessagePlan(runId, plan) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const messages = [...run2.messages ?? []];
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const messages = [...run4.messages ?? []];
     const last = messages.at(-1);
     if (!last) throw new Error(`Run '${runId}' has no added message to plan.`);
     if ("problem" in plan) {
       messages[messages.length - 1] = { ...last, planProblem: plan.problem };
-      const updated2 = { ...run2, messages };
+      const updated2 = { ...run4, messages };
       await writeJsonAtomic(this.runPath(runId), updated2);
       return { run: updated2, added: [] };
     }
-    const used = new Set((run2.requirements ?? []).map((item) => item.id));
+    const used = new Set((run4.requirements ?? []).map((item) => item.id));
     const added = plan.requirements.map((item) => {
       let id = item.id;
       for (let n = 2; used.has(id); n++) id = `${item.id}-${n}`;
@@ -195,7 +466,7 @@ var RunStore = class {
       return { ...item, id };
     });
     messages[messages.length - 1] = { ...last, requirementIds: added.map((item) => item.id) };
-    const updated = { ...run2, requirements: [...run2.requirements ?? [], ...added], messages };
+    const updated = { ...run4, requirements: [...run4.requirements ?? [], ...added], messages };
     await writeJsonAtomic(this.runPath(runId), updated);
     return { run: updated, added };
   }
@@ -212,17 +483,17 @@ var RunStore = class {
   }
   /** Records the run's planned requirements, or why planning failed. */
   async recordPlan(runId, plan) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const updated = "problem" in plan ? { ...run2, planProblem: plan.problem } : { ...run2, requirements: plan.requirements };
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const updated = "problem" in plan ? { ...run4, planProblem: plan.problem } : { ...run4, requirements: plan.requirements };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Marks the run as being planned in the background, from `at`. */
   async recordBackgroundPlanStarted(runId, at) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run2, backgroundPlan: { startedAt: at.toISOString() } };
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run4, backgroundPlan: { startedAt: at.toISOString() } };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
@@ -232,48 +503,48 @@ var RunStore = class {
    * that it came and how many to-dos it had, since the agent never saw them and cannot have reported on them.
    */
   async adoptBackgroundPlan(runId, plan, at, delivery) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const startedAt = run2.backgroundPlan?.startedAt ?? at.toISOString();
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const startedAt = run4.backgroundPlan?.startedAt ?? at.toISOString();
     if ("notShown" in delivery) {
       const unused = "problem" in plan ? {} : { unusedRequirements: plan.requirements.length };
-      const updated2 = { ...run2, backgroundPlan: { startedAt, arrivedAt: at.toISOString(), notShown: delivery.notShown, ...unused } };
+      const updated2 = { ...run4, backgroundPlan: { startedAt, arrivedAt: at.toISOString(), notShown: delivery.notShown, ...unused } };
       await writeJsonAtomic(this.runPath(runId), updated2);
       return updated2;
     }
     const backgroundPlan = { startedAt, arrivedAt: at.toISOString(), shownAt: at.toISOString() };
-    const used = new Set((run2.requirements ?? []).map((item) => item.id));
+    const used = new Set((run4.requirements ?? []).map((item) => item.id));
     const planned = "problem" in plan ? [] : plan.requirements.map((item) => {
       let id = item.id;
       for (let n = 2; used.has(id); n++) id = `${item.id}-${n}`;
       used.add(id);
       return { ...item, id };
     });
-    const updated = "problem" in plan ? { ...run2, planProblem: plan.problem, backgroundPlan } : { ...run2, requirements: [...planned, ...run2.requirements ?? []], backgroundPlan };
+    const updated = "problem" in plan ? { ...run4, planProblem: plan.problem, backgroundPlan } : { ...run4, requirements: [...planned, ...run4.requirements ?? []], backgroundPlan };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** The run stopped while Council was still planning in the background: whatever it plans is not used. */
   async recordBackgroundPlanUnfinished(runId) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run2, backgroundPlan: { startedAt: run2.backgroundPlan?.startedAt ?? (/* @__PURE__ */ new Date()).toISOString(), notShown: "not-finished-at-stop" } };
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run4, backgroundPlan: { startedAt: run4.backgroundPlan?.startedAt ?? (/* @__PURE__ */ new Date()).toISOString(), notShown: "not-finished-at-stop" } };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Records what runs for this prompt, or why the project's choice could not be used. */
   async recordSetup(runId, setup, problem) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run2, setup, ...problem ? { setupProblem: problem } : {} };
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run4, setup, ...problem ? { setupProblem: problem } : {} };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Records stop-gate state on a run that stays active (the gate blocked the stop). */
   async recordGate(runId, gate) {
-    const run2 = await this.loadRun(runId);
-    if (!run2) throw new Error(`Run '${runId}' not found.`);
-    await writeJsonAtomic(this.runPath(runId), { ...run2, gate });
+    const run4 = await this.loadRun(runId);
+    if (!run4) throw new Error(`Run '${runId}' not found.`);
+    await writeJsonAtomic(this.runPath(runId), { ...run4, gate });
   }
   /** Ends the session's active run, if any, and returns it. */
   async endActiveRun(sessionId, reason, at, gate, receiptProblem) {
@@ -285,12 +556,12 @@ var RunStore = class {
     return ended;
   }
   async endRunById(runId, reason, at, gate, receiptProblem) {
-    const run2 = await this.loadRun(runId);
-    if (!run2 || run2.status === "ended") return run2;
+    const run4 = await this.loadRun(runId);
+    if (!run4 || run4.status === "ended") return run4;
     let ending;
-    if (this.options.onEnding && !gate?.receiptPath && !run2.gate?.receiptPath) {
+    if (this.options.onEnding && !gate?.receiptPath && !run4.gate?.receiptPath) {
       try {
-        ending = await this.options.onEnding(run2, reason);
+        ending = await this.options.onEnding(run4, reason);
       } catch (error) {
         ending = { receiptProblem: `The receipt for this run could not be written: ${error instanceof Error ? error.message : String(error)}` };
       }
@@ -298,7 +569,7 @@ var RunStore = class {
     const nextGate = ending?.receiptPath ? { ...gate ?? { blocks: 0, lastVerdict: "SKIPPED", reasons: ["This run was not checked."] }, receiptPath: ending.receiptPath } : gate;
     const endingProblem = receiptProblem ?? ending?.receiptProblem;
     const ended = {
-      ...run2,
+      ...run4,
       status: "ended",
       endedAt: at.toISOString(),
       endReason: reason,
@@ -309,10 +580,10 @@ var RunStore = class {
     return ended;
   }
   sessionPath(sessionId) {
-    return join(this.stateDir, "sessions", `${safeFileName(sessionId)}.json`);
+    return join4(this.stateDir, "sessions", `${safeFileName(sessionId)}.json`);
   }
   runPath(runId) {
-    return join(this.stateDir, "runs", `${safeFileName(runId)}.json`);
+    return join4(this.stateDir, "runs", `${safeFileName(runId)}.json`);
   }
 };
 function safeFileName(id) {
@@ -320,25 +591,25 @@ function safeFileName(id) {
 }
 async function readJson(path) {
   try {
-    return JSON.parse(await readFile(path, "utf8"));
+    return JSON.parse(await readFile4(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw error;
   }
 }
 async function writeJsonAtomic(path, value) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}
+  await mkdir4(dirname2(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID3()}.tmp`;
+  await writeFile4(temporary, `${JSON.stringify(value, null, 2)}
 `, "utf8");
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename(temporary, path);
+      await rename4(temporary, path);
       return;
     } catch (error) {
       const code = error.code;
       if (attempt >= 8 || code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") {
-        await rm(temporary, { force: true }).catch(() => void 0);
+        await rm2(temporary, { force: true }).catch(() => void 0);
         throw error;
       }
       await new Promise((done) => setTimeout(done, 15 * (attempt + 1)));
@@ -350,12 +621,12 @@ async function writeJsonAtomic(path, value) {
 var COUNCIL_RECORD_SCHEMA = "notched.claude-code.council/1";
 var MAX_RECORD_BYTES = 512 * 1024;
 function councilRecordPath(stateDir, runId) {
-  return join2(stateDir, "council", `${safeFileName(runId)}.json`);
+  return join5(stateDir, "council", `${safeFileName(runId)}.json`);
 }
 async function readCouncilRecord(stateDir, runId) {
   let bytes;
   try {
-    bytes = await readFile2(councilRecordPath(stateDir, runId));
+    bytes = await readFile5(councilRecordPath(stateDir, runId));
   } catch (error) {
     if (error.code === "ENOENT") return { state: "missing" };
     return { state: "invalid", errors: [`The Council record could not be read: ${error instanceof Error ? error.message : String(error)}`] };
@@ -397,92 +668,8 @@ function validateCouncilRecord(value, runId) {
 }
 
 // ../../packages/adapters/claude-code/src/crashLog.ts
-import { appendFile, mkdir as mkdir4, readFile as readFile4, rename as rename3, stat, writeFile as writeFile4 } from "node:fs/promises";
-import { basename, dirname as dirname3, join as join4, resolve as resolve2 } from "node:path";
-
-// ../../packages/home/src/index.ts
-import { existsSync, statSync } from "node:fs";
-import { mkdir as mkdir3, readFile as readFile3, rename as rename2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname as dirname2, join as join3, resolve } from "node:path";
-var NOTCHED_HOME_VARIABLE = "NOTCHED_HOME";
-function notchedHome(environment = process.env) {
-  const configured = environment[NOTCHED_HOME_VARIABLE];
-  return configured && configured.trim() ? resolve(configured) : join3(homedir(), ".notched");
-}
-function findConfigFile(projectRoot, fileName, environment = process.env) {
-  const inProject = resolve(projectRoot, fileName);
-  if (isFile(inProject)) return { path: inProject, source: "project" };
-  const onMachine = join3(notchedHome(environment), fileName);
-  if (isFile(onMachine)) return { path: onMachine, source: "machine" };
-  return void 0;
-}
-var PROFILE_SETTINGS_FOLDER = "profile-settings";
-var PROFILE_ID = /^[a-z][a-z0-9._-]{0,127}$/;
-function profileSettingsPath(profileId, environment = process.env) {
-  if (!PROFILE_ID.test(profileId)) return void 0;
-  return join3(notchedHome(environment), PROFILE_SETTINGS_FOLDER, `${profileId}.json`);
-}
-var PROFILE_SETTINGS_SCHEMA = "notched.profile-settings/1";
-async function readProfileSettings(profileId, environment = process.env) {
-  const path = profileSettingsPath(profileId, environment);
-  if (!path || !isFile(path)) return void 0;
-  const text4 = await readFile3(path, "utf8");
-  let value;
-  try {
-    value = JSON.parse(text4.replace(/^﻿/, ""));
-  } catch {
-    throw new Error(`${path} is not valid JSON.`);
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${path} must be a JSON object.`);
-  const record6 = value;
-  if (record6.schemaVersion !== PROFILE_SETTINGS_SCHEMA) throw new Error(`${path}: schemaVersion must be '${PROFILE_SETTINGS_SCHEMA}'.`);
-  const extra = Object.keys(record6).filter((key2) => !["schemaVersion", "council", "supervisor"].includes(key2));
-  if (extra.length) throw new Error(`${path}: ${extra.join(", ")} ${extra.length === 1 ? "is" : "are"} not permitted.`);
-  return { path, ...record6.council !== void 0 ? { council: record6.council } : {}, ...record6.supervisor !== void 0 ? { supervisor: record6.supervisor } : {} };
-}
-function projectKey(projectRoot) {
-  const path = resolve(projectRoot).replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? path.toLowerCase() : path;
-}
-function isFile(path) {
-  try {
-    return existsSync(path) && statSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-function isNonProjectFolder(projectRoot, environment = process.env, home = homedir()) {
-  const folder = normalizeFolder(projectRoot);
-  if (folder === normalizeFolder(home)) return true;
-  if (normalizeFolder(dirname2(resolve(projectRoot))) === folder) return true;
-  const notched = normalizeFolder(notchedHome(environment));
-  return folder === notched || folder.startsWith(`${notched}/`);
-}
-function normalizeFolder(path) {
-  const value = resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? value.toLowerCase() : value;
-}
-function claudeUserConfigDir(environment = process.env) {
-  const configured = environment.CLAUDE_CONFIG_DIR;
-  return configured && configured.trim() ? resolve(configured) : join3(homedir(), ".claude");
-}
-var SEEN_PROJECTS_FILE = "seen-projects.json";
-var SEEN_PROJECTS_SCHEMA = "notched.seen-projects/1";
-async function readSeenProjects(environment = process.env) {
-  let value;
-  try {
-    value = JSON.parse(await readFile3(join3(notchedHome(environment), SEEN_PROJECTS_FILE), "utf8"));
-  } catch {
-    return [];
-  }
-  if (typeof value !== "object" || value === null || value.schemaVersion !== SEEN_PROJECTS_SCHEMA) return [];
-  const projects = value.projects;
-  if (typeof projects !== "object" || projects === null) return [];
-  return Object.values(projects).filter((item) => typeof item === "object" && item !== null && typeof item.path === "string" && typeof item.lastRunAt === "string").map((item) => ({ path: item.path, lastRunAt: item.lastRunAt })).sort((a, b) => b.lastRunAt.localeCompare(a.lastRunAt));
-}
-
-// ../../packages/adapters/claude-code/src/crashLog.ts
+import { appendFile, mkdir as mkdir6, readFile as readFile6, rename as rename5, stat, writeFile as writeFile6 } from "node:fs/promises";
+import { basename, dirname as dirname3, join as join6, resolve as resolve3 } from "node:path";
 var HOOK_CRASH_SCHEMA = "notched.claude-code.crash/1";
 var MESSAGE_LIMIT = 300;
 var REDACT_LIMIT = 4e3;
@@ -491,7 +678,7 @@ var READ_LIMIT_BYTES = 2 * 1024 * 1024;
 var QUOTE_WINDOW = 24;
 var INPUT_KEYS_NOT_SENSITIVE = /* @__PURE__ */ new Set(["hook_event_name", "session_id", "cwd", "transcript_path", "permission_mode", "tool_name", "tool_use_id"]);
 function hookCrashLogPath(stateDir) {
-  return join4(stateDir, "crashes", "hook.jsonl");
+  return join6(stateDir, "crashes", "hook.jsonl");
 }
 function buildHookCrashRecord(input, hookBuild) {
   const error = input.error;
@@ -522,9 +709,9 @@ async function recordHookCrash(stateDir, input) {
   try {
     const record6 = buildHookCrashRecord(input, await readHookBuild());
     const file = hookCrashLogPath(stateDir);
-    await mkdir4(dirname3(file), { recursive: true });
+    await mkdir6(dirname3(file), { recursive: true });
     const size = await stat(file).then((info) => info.size, () => 0);
-    if (size > LOG_LIMIT_BYTES) await rename3(file, join4(dirname3(file), "hook.old.jsonl"));
+    if (size > LOG_LIMIT_BYTES) await rename5(file, join6(dirname3(file), "hook.old.jsonl"));
     await appendFile(file, `${JSON.stringify(record6)}
 `, "utf8");
   } catch {
@@ -546,9 +733,9 @@ async function recordHookProcessCrash(input) {
     const fromClaude = environment.CLAUDE_PROJECT_DIR?.trim() ? environment.CLAUDE_PROJECT_DIR : void 0;
     const root = input.projectRoot ?? fromClaude ?? cwd;
     if (!root) return;
-    const projectRoot = resolve2(root);
+    const projectRoot = resolve3(root);
     if (isNonProjectFolder(projectRoot, environment)) return;
-    const stateDir = resolve2(projectRoot, input.logDir ?? ".notched/claude-code");
+    const stateDir = resolve3(projectRoot, input.logDir ?? ".notched/claude-code");
     if (input.logDir === void 0) await keepNotchedFolderIgnored(projectRoot);
     let runId;
     if (sessionId) runId = await new RunStore(stateDir).loadSession(sessionId).then((session) => session?.activeRunId, () => void 0);
@@ -570,14 +757,14 @@ async function readHookCrashes(stateDir, options = {}) {
   const since = (options.now ?? /* @__PURE__ */ new Date()).getTime() - days * 24 * 60 * 60 * 1e3;
   const path = hookCrashLogPath(stateDir);
   const summary = { count: 0, days, path, unreadable: 0 };
-  for (const file of [join4(dirname3(path), "hook.old.jsonl"), path]) {
+  for (const file of [join6(dirname3(path), "hook.old.jsonl"), path]) {
     let text4;
     try {
       if ((await stat(file)).size > READ_LIMIT_BYTES) {
         summary.unreadable += 1;
         continue;
       }
-      text4 = await readFile4(file, "utf8");
+      text4 = await readFile6(file, "utf8");
     } catch {
       continue;
     }
@@ -661,7 +848,7 @@ async function readHookBuild() {
   try {
     const script = process.argv[1];
     if (!script || basename(script) !== "hook.mjs") return void 0;
-    const manifest = JSON.parse(await readFile4(join4(dirname3(script), "hook-build.json"), "utf8"));
+    const manifest = JSON.parse(await readFile6(join6(dirname3(script), "hook-build.json"), "utf8"));
     const hash = isRecord(manifest) ? manifest.sourceHash : void 0;
     return typeof hash === "string" && /^sha256:[0-9a-f]{64}$/.test(hash) ? hash : void 0;
   } catch {
@@ -670,16 +857,16 @@ async function readHookBuild() {
 }
 async function keepNotchedFolderIgnored(projectRoot) {
   try {
-    await mkdir4(join4(projectRoot, ".notched"), { recursive: true });
-    await writeFile4(join4(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
+    await mkdir6(join6(projectRoot, ".notched"), { recursive: true });
+    await writeFile6(join6(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
   } catch {
   }
 }
 
 // ../../packages/adapters/claude-code/src/hook.ts
-import { createHash as createHash2 } from "node:crypto";
-import { appendFile as appendFile2, mkdir as mkdir10, readFile as readFile10, writeFile as writeFile9 } from "node:fs/promises";
-import { join as join11, resolve as resolve4 } from "node:path";
+import { createHash as createHash3 } from "node:crypto";
+import { appendFile as appendFile2, mkdir as mkdir12, readFile as readFile12, writeFile as writeFile11 } from "node:fs/promises";
+import { join as join13, resolve as resolve5 } from "node:path";
 
 // ../../packages/contracts/src/canonicalJson.ts
 function canonicalizeJson(value) {
@@ -735,7 +922,7 @@ function assertWellFormedUnicode(value) {
 }
 
 // ../../packages/adapters/claude-code/src/protectedPaths.ts
-import { isAbsolute, relative, resolve as resolve3 } from "node:path";
+import { isAbsolute, relative, resolve as resolve4 } from "node:path";
 function compileProtectedPatterns(patterns) {
   return patterns.map((pattern) => {
     if (typeof pattern !== "string" || pattern.trim().length === 0) throw new Error("Protected path patterns must be non-empty strings.");
@@ -745,7 +932,7 @@ function compileProtectedPatterns(patterns) {
   });
 }
 function matchProtectedPath(filePath, projectRoot, patterns, compiled = compileProtectedPatterns(patterns)) {
-  const absolute = isAbsolute(filePath) ? filePath : resolve3(projectRoot, filePath);
+  const absolute = isAbsolute(filePath) ? filePath : resolve4(projectRoot, filePath);
   const rel = relative(projectRoot, absolute);
   const inside = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
   const candidate = (inside ? rel : absolute).replaceAll("\\", "/");
@@ -792,19 +979,19 @@ function globToRegExp(glob) {
 }
 
 // ../../packages/adapters/claude-code/src/tree.ts
-import { execFile } from "node:child_process";
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { mkdir as mkdir5, rm as rm3 } from "node:fs/promises";
-import { join as join5 } from "node:path";
-import { promisify } from "node:util";
-var run = promisify(execFile);
+import { execFile as execFile2 } from "node:child_process";
+import { randomUUID as randomUUID4 } from "node:crypto";
+import { mkdir as mkdir7, rm as rm3 } from "node:fs/promises";
+import { join as join7 } from "node:path";
+import { promisify as promisify2 } from "node:util";
+var run2 = promisify2(execFile2);
 async function workingTreeFingerprint(projectRoot, scratchDir, timeoutMs = 2e4) {
-  const indexDir = join5(scratchDir, "tmp");
-  const indexFile = join5(indexDir, `index-${process.pid}-${randomUUID2()}`);
+  const indexDir = join7(scratchDir, "tmp");
+  const indexFile = join7(indexDir, `index-${process.pid}-${randomUUID4()}`);
   const env = { ...process.env, GIT_INDEX_FILE: indexFile, GIT_OPTIONAL_LOCKS: "0" };
-  const git = (args) => run("git", args, { cwd: projectRoot, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 });
+  const git = (args) => run2("git", args, { cwd: projectRoot, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 });
   try {
-    await mkdir5(indexDir, { recursive: true });
+    await mkdir7(indexDir, { recursive: true });
     try {
       await git(["read-tree", "HEAD"]);
     } catch {
@@ -824,8 +1011,8 @@ async function workingTreeFingerprint(projectRoot, scratchDir, timeoutMs = 2e4) 
 }
 
 // ../../packages/adapters/claude-code/src/researchCapture.ts
-import { mkdir as mkdir6, readFile as readFile5, readdir, rm as rm4, writeFile as writeFile5 } from "node:fs/promises";
-import { join as join6 } from "node:path";
+import { mkdir as mkdir8, readFile as readFile7, readdir as readdir2, rm as rm4, writeFile as writeFile7 } from "node:fs/promises";
+import { join as join8 } from "node:path";
 var RESEARCH_SETTINGS_FILE = "notched.research.json";
 var RESEARCH_SETTINGS_SCHEMA = "notched.research/1";
 var RESEARCH_PROMPT_SCHEMA = "notched.research-prompt/1";
@@ -848,13 +1035,13 @@ function validateResearchSettings(value) {
   return { settings: { schema: RESEARCH_SETTINGS_SCHEMA, projects, keepDays }, errors };
 }
 function researchSettingsPath(environment = process.env) {
-  return join6(notchedHome(environment), RESEARCH_SETTINGS_FILE);
+  return join8(notchedHome(environment), RESEARCH_SETTINGS_FILE);
 }
 async function readResearchSettings(environment = process.env) {
   const path = researchSettingsPath(environment);
   let text4;
   try {
-    text4 = await readFile5(path, "utf8");
+    text4 = await readFile7(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "off" };
     return { state: "invalid", path, errors: [`It could not be read: ${error.message}`] };
@@ -874,7 +1061,7 @@ function captureCovers(settings, projectRoot) {
   return settings.projects.some((project) => projectKey(project) === key2);
 }
 function researchStore(environment = process.env) {
-  return join6(notchedHome(environment), "research", "captures");
+  return join8(notchedHome(environment), "research", "captures");
 }
 function safeRunId(runId) {
   if (!/^[A-Za-z0-9-]{1,80}$/.test(runId)) throw new Error(`Run ID '${runId}' cannot name a research file.`);
@@ -888,9 +1075,9 @@ async function keepPromptForResearch(projectRoot, runId, prompt, at, environment
     const read = await readResearchSettings(environment);
     if (read.state !== "ok" || !captureCovers(read.settings, projectRoot)) return false;
     const dir = researchStore(environment);
-    await mkdir6(dir, { recursive: true });
+    await mkdir8(dir, { recursive: true });
     const record6 = { schema: RESEARCH_PROMPT_SCHEMA, runId, project: projectKey(projectRoot), keptAt: at.toISOString(), keepUntil: keepUntil(at, read.settings.keepDays), prompt };
-    await writeFile5(join6(dir, `${safeRunId(runId)}.prompt.json`), `${JSON.stringify(record6, null, 2)}
+    await writeFile7(join8(dir, `${safeRunId(runId)}.prompt.json`), `${JSON.stringify(record6, null, 2)}
 `, { flag: "wx" });
     return true;
   } catch {
@@ -973,17 +1160,17 @@ async function isMidTurnMessage(transcriptPath, prompt, maxBytes = 2 * 1024 * 10
 }
 
 // ../../packages/adapters/claude-code/src/replyStyle.ts
-import { mkdir as mkdir7, readFile as readFile6, writeFile as writeFile6 } from "node:fs/promises";
-import { dirname as dirname4, join as join7 } from "node:path";
+import { mkdir as mkdir9, readFile as readFile8, writeFile as writeFile8 } from "node:fs/promises";
+import { dirname as dirname4, join as join9 } from "node:path";
 var REPLY_STYLE_FILE = "notched.replies.json";
 var REPLY_STYLE_SCHEMA = "notched.replies/1";
 var CONCISE_REPLIES_LINE = "[Notched] The user turned on concise replies. In what you write to the user: no filler, pleasantries, or restating the request; say each thing once; short sentences and lists are fine. Keep code, commands, paths, error text, numbers and negations exact. Write fully and plainly for security warnings, irreversible actions, ordered steps, and anything saved to files (code, comments, commits, docs).";
 function replyStylePath(environment = process.env) {
-  return join7(notchedHome(environment), REPLY_STYLE_FILE);
+  return join9(notchedHome(environment), REPLY_STYLE_FILE);
 }
 async function readReplyStyle(environment = process.env) {
   try {
-    const value = JSON.parse(await readFile6(replyStylePath(environment), "utf8"));
+    const value = JSON.parse(await readFile8(replyStylePath(environment), "utf8"));
     if (typeof value === "object" && value !== null && value.schema === REPLY_STYLE_SCHEMA && value.style === "concise") return "concise";
   } catch {
   }
@@ -994,17 +1181,17 @@ function startsFreshContext(source) {
 }
 
 // ../../packages/adapters/claude-code/src/contextGuard.ts
-import { mkdir as mkdir8, readFile as readFile7, writeFile as writeFile7 } from "node:fs/promises";
-import { dirname as dirname5, join as join8 } from "node:path";
+import { mkdir as mkdir10, readFile as readFile9, writeFile as writeFile9 } from "node:fs/promises";
+import { dirname as dirname5, join as join10 } from "node:path";
 var CONTEXT_GUARD_FILE = "notched.context.json";
 var CONTEXT_GUARD_SCHEMA = "notched.context/1";
 var DEFAULT_CONTEXT_GUARD_LIMITS = { forkTokens: 15e4, idleMs: 60 * 6e4, idleTokens: 15e4 };
 function contextGuardPath(environment = process.env) {
-  return join8(notchedHome(environment), CONTEXT_GUARD_FILE);
+  return join10(notchedHome(environment), CONTEXT_GUARD_FILE);
 }
 async function readContextGuard(environment = process.env) {
   try {
-    const value = JSON.parse(await readFile7(contextGuardPath(environment), "utf8"));
+    const value = JSON.parse(await readFile9(contextGuardPath(environment), "utf8"));
     if (value?.schema === CONTEXT_GUARD_SCHEMA && (value.level === "off" || value.level === "strict" || value.level === "normal")) return value.level;
   } catch {
   }
@@ -1014,11 +1201,11 @@ function isFork(toolName, toolInput) {
   return (toolName === "Agent" || toolName === "Task") && toolInput?.subagent_type === "fork";
 }
 function statePath(stateDir, sessionFile) {
-  return join8(stateDir, `${sessionFile}.guard.json`);
+  return join10(stateDir, `${sessionFile}.guard.json`);
 }
 async function loadState(path) {
   try {
-    return JSON.parse(await readFile7(path, "utf8"));
+    return JSON.parse(await readFile9(path, "utf8"));
   } catch {
     return {};
   }
@@ -1027,8 +1214,8 @@ async function seenBefore(path, kind, key2) {
   const state = await loadState(path);
   const keys = state[kind] ?? [];
   if (keys.includes(key2)) return true;
-  await mkdir8(dirname5(path), { recursive: true });
-  await writeFile7(path, `${JSON.stringify({ ...state, [kind]: [...keys, key2].slice(-20) })}
+  await mkdir10(dirname5(path), { recursive: true });
+  await writeFile9(path, `${JSON.stringify({ ...state, [kind]: [...keys, key2].slice(-20) })}
 `, "utf8");
   return false;
 }
@@ -1062,9 +1249,9 @@ async function checkIdlePrompt(options) {
 }
 
 // ../../packages/adapters/claude-code/src/report.ts
-import { createHash } from "node:crypto";
-import { readFile as readFile8 } from "node:fs/promises";
-import { join as join9 } from "node:path";
+import { createHash as createHash2 } from "node:crypto";
+import { readFile as readFile10 } from "node:fs/promises";
+import { join as join11 } from "node:path";
 var REPORT_SCHEMA = "notched.claude-code.report/1";
 var STATUSES = /* @__PURE__ */ new Set(["PASS", "FAIL", "UNKNOWN", "OUT_OF_SCOPE"]);
 var MAX_REPORT_BYTES = 256 * 1024;
@@ -1075,7 +1262,7 @@ function reportPath(runId, logDir = ".notched/claude-code") {
 async function readRequirementReport(stateDir, runId, requirements) {
   let bytes;
   try {
-    bytes = await readFile8(join9(stateDir, "reports", `${safeFileName(runId)}.json`));
+    bytes = await readFile10(join11(stateDir, "reports", `${safeFileName(runId)}.json`));
   } catch (error) {
     if (error.code === "ENOENT") return { state: "missing" };
     return { state: "invalid", errors: [`The report could not be read: ${error instanceof Error ? error.message : String(error)}`] };
@@ -1090,7 +1277,7 @@ async function readRequirementReport(stateDir, runId, requirements) {
   const errors = validateReport(value, runId, requirements);
   if (errors.length > 0) return { state: "invalid", errors };
   const results = value.results.map(({ requirementId, status: status2, summary }) => ({ requirementId, status: status2, summary: summary.trim() }));
-  return { state: "ok", results, sha256: `sha256:${createHash("sha256").update(bytes).digest("hex")}` };
+  return { state: "ok", results, sha256: `sha256:${createHash2("sha256").update(bytes).digest("hex")}` };
 }
 function validateReport(value, runId, requirements) {
   if (!isRecord(value)) return ["The report must be a JSON object."];
@@ -1138,16 +1325,16 @@ function requirementContextLines(runId, requirements, logDir, mode = "required")
 }
 
 // ../../packages/adapters/claude-code/src/backgroundPlan.ts
-import { mkdir as mkdir9, readFile as readFile9, rename as rename4, rm as rm5, writeFile as writeFile8 } from "node:fs/promises";
-import { dirname as dirname6, join as join10 } from "node:path";
+import { mkdir as mkdir11, readFile as readFile11, rename as rename6, rm as rm5, writeFile as writeFile10 } from "node:fs/promises";
+import { dirname as dirname6, join as join12 } from "node:path";
 var BACKGROUND_PLAN_SCHEMA = "notched.claude-code.background-plan/1";
 function backgroundPlanPath(stateDir, runId) {
-  return join10(stateDir, "plans", `${safeFileName(runId)}.json`);
+  return join12(stateDir, "plans", `${safeFileName(runId)}.json`);
 }
 async function readBackgroundPlan(stateDir, runId) {
   let value;
   try {
-    value = JSON.parse(await readFile9(backgroundPlanPath(stateDir, runId), "utf8"));
+    value = JSON.parse(await readFile11(backgroundPlanPath(stateDir, runId), "utf8"));
   } catch {
     return void 0;
   }
@@ -1211,9 +1398,9 @@ async function runHook(rawStdin, options = {}) {
   let decision = decideHook(input, options);
   const record6 = decision.record;
   if (!record6) return decision;
-  const stateDir = resolve4(resolveProjectRoot(input, options), options.logDir ?? ".notched/claude-code");
+  const stateDir = resolve5(resolveProjectRoot(input, options), options.logDir ?? ".notched/claude-code");
   if (options.logDir === void 0) await keepStateOutOfGit(resolveProjectRoot(input, options));
-  const store = new RunStore(stateDir, options.onRunEnding ? { onEnding: (run2, reason) => options.onRunEnding(run2, reason, { projectRoot: resolveProjectRoot(input, options), stateDir }) } : {});
+  const store = new RunStore(stateDir, options.onRunEnding ? { onEnding: (run4, reason) => options.onRunEnding(run4, reason, { projectRoot: resolveProjectRoot(input, options), stateDir }) } : {});
   const at = options.now?.() ?? /* @__PURE__ */ new Date();
   const problems = [];
   let userNotice;
@@ -1241,40 +1428,40 @@ async function runHook(rawStdin, options = {}) {
       record6.runId = joined.runId;
       decision = { ...decision, stdout: buildRunContext(joined, options, await planJoinedMessage(joined, input, store, options, stateDir)) };
     } else if (continued) {
-      const { run: run2, reopened } = continued;
-      record6.runId = run2.runId;
+      const { run: run4, reopened } = continued;
+      record6.runId = run4.runId;
       decision = {
         ...decision,
-        stdout: buildRunContext(run2, options, [
+        stdout: buildRunContext(run4, options, [
           // The run's to-dos are already in the agent's context (put back after a compaction by SessionStart), so they
           // are not repeated with every background result.
-          `This prompt is a background task's result, not a message from the user: it continues this run${(run2.requirements?.length ?? 0) > 0 ? ", with the same to-dos and report" : ""}${reopened ? ". The run had stopped; its Stop gate runs again when you finish, over all of the run's work" : ""}.`
+          `This prompt is a background task's result, not a message from the user: it continues this run${(run4.requirements?.length ?? 0) > 0 ? ", with the same to-dos and report" : ""}${reopened ? ". The run had stopped; its Stop gate runs again when you finish, over all of the run's work" : ""}.`
         ])
       };
     } else if (input.event === "UserPromptSubmit") {
       const tree = options.trackWorkingTree === false ? void 0 : await workingTreeFingerprint(resolveProjectRoot(input, options), stateDir);
-      const run2 = await store.startRun(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at, tree);
-      record6.runId = run2.runId;
-      if (input.prompt !== void 0) await keepPromptForResearch(resolveProjectRoot(input, options), run2.runId, input.prompt, at);
+      const run4 = await store.startRun(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at, tree);
+      record6.runId = run4.runId;
+      if (input.prompt !== void 0) await keepPromptForResearch(resolveProjectRoot(input, options), run4.runId, input.prompt, at);
       const planContext = { projectRoot: resolveProjectRoot(input, options), stateDir, ...input.transcriptPath ? { transcriptPath: input.transcriptPath } : {} };
       const extra = [];
       let setup;
       if (options.setupRun) {
         try {
           setup = await options.setupRun(planContext);
-          if (setup) await store.recordSetup(run2.runId, setup);
+          if (setup) await store.recordSetup(run4.runId, setup);
         } catch (error) {
           setup = options.fallbackSetup ?? { plan: false, supervise: false, gate: true, requirements: "required" };
           const problem = `The project's Notched setup could not be used: ${describe(error)}`;
-          await store.recordSetup(run2.runId, setup, problem);
+          await store.recordSetup(run4.runId, setup, problem);
           extra.push(`${problem}. This run uses the fallback instead: ${describeSetup(setup)}.`);
         }
         extra.push(...await unseenNotes(store, input.sessionId, setup?.notes ?? []));
       }
-      const runWithSetup = setup ? { ...run2, setup } : run2;
+      const runWithSetup = setup ? { ...run4, setup } : run4;
       if (options.runContext) extra.push(...await options.runContext(runWithSetup, input.prompt ?? ""));
       if (options.planRun && (setup?.plan ?? true)) extra.push(...await planRequirements(runWithSetup, input.prompt ?? "", store, options, planContext, setup?.requirements ?? "required", at));
-      decision = { ...decision, stdout: buildRunContext(run2, options, extra) };
+      decision = { ...decision, stdout: buildRunContext(run4, options, extra) };
     } else if (input.event === "Stop" && options.stopGate) {
       const gated = await gateStop(input, record6, store, stateDir, resolveProjectRoot(input, options), options, at, noteCrash);
       if (gated) decision = gated;
@@ -1291,8 +1478,8 @@ async function runHook(rawStdin, options = {}) {
       const lines = [];
       if (session && (input.source === "compact" || input.source === "clear")) {
         await store.updateSession(input.sessionId, { shownNotes: [] });
-        const run2 = session.activeRunId ? await store.loadRun(session.activeRunId) : void 0;
-        if (run2?.status === "active") lines.push(restoredRunContext(run2, options));
+        const run4 = session.activeRunId ? await store.loadRun(session.activeRunId) : void 0;
+        if (run4?.status === "active") lines.push(restoredRunContext(run4, options));
       }
       if (startsFreshContext(input.source)) {
         const style = typeof options.replyStyle === "function" ? await options.replyStyle() : options.replyStyle ?? await readReplyStyle();
@@ -1315,14 +1502,14 @@ async function runHook(rawStdin, options = {}) {
       const after = input.event === "PostToolUse" || input.event === "PostToolUseFailure";
       const supervisable = (input.event === "PreToolUse" || after) && input.toolName && input.toolInput;
       if (options.supervise && supervisable && session?.activeRunId && decision.exitCode !== HOOK_EXIT.block) {
-        const run2 = await store.loadRun(session.activeRunId);
-        if (run2 && run2.setup?.supervise !== false) {
+        const run4 = await store.loadRun(session.activeRunId);
+        if (run4 && run4.setup?.supervise !== false) {
           let verdict;
-          const events = await readRunEvents(stateDir, input.sessionId, run2.runId);
+          const events = await readRunEvents(stateDir, input.sessionId, run4.runId);
           try {
             verdict = await options.supervise({
               event: input.event,
-              run: run2,
+              run: run4,
               projectRoot: resolveProjectRoot(input, options),
               stateDir,
               tool: input.toolName,
@@ -1389,8 +1576,8 @@ ${decision.stderr ?? ""}` } : { exitCode: HOOK_EXIT.block, stderr: shown, record
     problems.push(message3);
   }
   try {
-    await mkdir10(stateDir, { recursive: true });
-    await appendFile2(join11(stateDir, `${safeFileName(input.sessionId)}.jsonl`), `${JSON.stringify(record6)}
+    await mkdir12(stateDir, { recursive: true });
+    await appendFile2(join13(stateDir, `${safeFileName(input.sessionId)}.jsonl`), `${JSON.stringify(record6)}
 `, "utf8");
   } catch (error) {
     problems.push(`Notched could not record this ${input.event} event: ${describe(error)}`);
@@ -1403,31 +1590,31 @@ ${decision.stderr ?? ""}` } : { exitCode: HOOK_EXIT.block, stderr: shown, record
   }
   return { ...decision, exitCode: HOOK_EXIT.nonBlockingError, stderr: message2 };
 }
-async function planJoinedMessage(run2, input, store, options, stateDir) {
+async function planJoinedMessage(run4, input, store, options, stateDir) {
   const lines = ["This message arrived while you were still working, so it joins this run instead of starting a new one: the run's to-dos, report, and Stop gate still apply, and any to-dos planned for this message are added to them."];
-  let current = run2;
-  if (options.planRun && (run2.setup?.plan ?? true)) {
-    const message2 = run2.messages?.length ?? 1;
+  let current = run4;
+  if (options.planRun && (run4.setup?.plan ?? true)) {
+    const message2 = run4.messages?.length ?? 1;
     const context = { projectRoot: resolveProjectRoot(input, options), stateDir, ...input.transcriptPath ? { transcriptPath: input.transcriptPath } : {}, message: message2 };
     try {
-      const plan = await options.planRun(run2, input.prompt ?? "", context);
-      const added = await store.addMessagePlan(run2.runId, { requirements: checkedRequirements(plan.requirements) });
+      const plan = await options.planRun(run4, input.prompt ?? "", context);
+      const added = await store.addMessagePlan(run4.runId, { requirements: checkedRequirements(plan.requirements) });
       current = added.run;
       lines.push(...plan.contextLines ?? []);
       if (added.added.length === 0) lines.push("No to-dos were added for this message.");
     } catch (error) {
       const reason = describe(error).replace(/[.\s]+$/, "");
       const problem = /^Council did not run:/.test(reason) ? reason : `Planning this message failed: ${reason}`;
-      await store.addMessagePlan(run2.runId, { problem }).catch(() => void 0);
+      await store.addMessagePlan(run4.runId, { problem }).catch(() => void 0);
       lines.push(`${problem}. The run's earlier to-dos still apply.`);
     }
   }
   return [...lines, ...requirementContextLines(current.runId, current.requirements ?? [], options.logDir, current.setup?.requirements ?? "required")];
 }
 async function takeBackgroundPlan(store, stateDir, runId, at, options, waited) {
-  const run2 = await store.loadRun(runId);
-  const pending2 = run2?.backgroundPlan;
-  if (!run2 || !pending2 || pending2.arrivedAt || pending2.notShown) return void 0;
+  const run4 = await store.loadRun(runId);
+  const pending2 = run4?.backgroundPlan;
+  if (!run4 || !pending2 || pending2.arrivedAt || pending2.notShown) return void 0;
   let file = await readBackgroundPlan(stateDir, runId);
   const wait = options.backgroundPlanWait ?? DEFAULT_BACKGROUND_PLAN_WAIT;
   const sincePrompt = at.getTime() - Date.parse(pending2.startedAt);
@@ -1458,16 +1645,16 @@ async function takeBackgroundPlan(store, stateDir, runId, at, options, waited) {
   ].map((line) => `[Notched] ${line}`).join("\n");
 }
 async function settleBackgroundPlan(store, stateDir, sessionId, at) {
-  const run2 = await store.activeRun(sessionId);
-  const pending2 = run2?.backgroundPlan;
-  if (!run2 || !pending2 || pending2.arrivedAt || pending2.notShown) return;
-  const file = await readBackgroundPlan(stateDir, run2.runId);
+  const run4 = await store.activeRun(sessionId);
+  const pending2 = run4?.backgroundPlan;
+  if (!run4 || !pending2 || pending2.arrivedAt || pending2.notShown) return;
+  const file = await readBackgroundPlan(stateDir, run4.runId);
   if (!file) {
-    await store.recordBackgroundPlanUnfinished(run2.runId);
+    await store.recordBackgroundPlanUnfinished(run4.runId);
     return;
   }
   const plan = "problem" in file.result ? { problem: file.result.problem } : { requirements: file.result.requirements };
-  await store.adoptBackgroundPlan(run2.runId, plan, at, { notShown: "arrived-after-stop" });
+  await store.adoptBackgroundPlan(run4.runId, plan, at, { notShown: "arrived-after-stop" });
 }
 function checkedRequirements(items) {
   const ids = /* @__PURE__ */ new Set();
@@ -1479,41 +1666,41 @@ function checkedRequirements(items) {
   }
   return items.map(({ id, description, probe }) => ({ id, description: description.trim(), ...typeof probe === "string" && probe.trim() && probe.length <= 600 ? { probe: probe.trim() } : {} }));
 }
-async function planRequirements(run2, prompt, store, options, context, mode, at) {
+async function planRequirements(run4, prompt, store, options, context, mode, at) {
   try {
-    const plan = await options.planRun(run2, prompt, context);
+    const plan = await options.planRun(run4, prompt, context);
     if (plan.background) {
-      await store.recordBackgroundPlanStarted(run2.runId, at);
+      await store.recordBackgroundPlanStarted(run4.runId, at);
       return plan.contextLines ?? [];
     }
     const requirements = checkedRequirements(plan.requirements);
-    await store.recordPlan(run2.runId, { requirements });
-    return [...plan.contextLines ?? [], ...requirementContextLines(run2.runId, requirements, options.logDir, mode)];
+    await store.recordPlan(run4.runId, { requirements });
+    return [...plan.contextLines ?? [], ...requirementContextLines(run4.runId, requirements, options.logDir, mode)];
   } catch (error) {
     const reason = describe(error).replace(/[.\s]+$/, "");
     const problem = /^Council did not run:/.test(reason) ? reason : `Requirement planning failed: ${reason}`;
-    await store.recordPlan(run2.runId, { problem }).catch(() => void 0);
+    await store.recordPlan(run4.runId, { problem }).catch(() => void 0);
     return [`${problem}. This run has no Task Requirements; the Stop gate covers the project's checks only.`];
   }
 }
 async function gateStop(input, record6, store, stateDir, projectRoot, options, at, noteCrash) {
-  const run2 = await store.activeRun(input.sessionId);
-  if (!run2) return void 0;
-  record6.runId = run2.runId;
-  if (run2.setup?.gate === false) {
+  const run4 = await store.activeRun(input.sessionId);
+  if (!run4) return void 0;
+  record6.runId = run4.runId;
+  if (run4.setup?.gate === false) {
     await store.endActiveRun(input.sessionId, "stopped", at, { blocks: 0, lastVerdict: "SKIPPED", reasons: ["This run's Profile intensity has no gate step, so the Stop gate did not run."] });
     record6.gateVerdict = "SKIPPED";
     return { exitCode: HOOK_EXIT.proceed, record: record6 };
   }
-  const blocks = run2.gate?.blocks ?? 0;
-  const attempt = (run2.gate?.attempts ?? blocks) + 1;
+  const blocks = run4.gate?.blocks ?? 0;
+  const attempt = (run4.gate?.attempts ?? blocks) + 1;
   const maxBlocks = options.maxGateBlocks ?? 3;
-  const events = await readRunEvents(stateDir, input.sessionId, run2.runId);
+  const events = await readRunEvents(stateDir, input.sessionId, run4.runId);
   const atStop = options.trackWorkingTree === false ? void 0 : await workingTreeFingerprint(projectRoot, stateDir);
-  const workingTree = { ...run2.treeAtStart ? { atStart: run2.treeAtStart } : {}, ...atStop ? { atStop } : {} };
+  const workingTree = { ...run4.treeAtStart ? { atStart: run4.treeAtStart } : {}, ...atStop ? { atStop } : {} };
   let outcome;
   try {
-    outcome = await options.stopGate({ run: run2, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree });
+    outcome = await options.stopGate({ run: run4, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree });
   } catch (error) {
     await noteCrash("stop-gate", error);
     outcome = { verdict: "UNKNOWN", reasons: [`The Notched Stop gate itself failed: ${describe(error)}`] };
@@ -1521,7 +1708,7 @@ async function gateStop(input, record6, store, stateDir, projectRoot, options, a
   record6.gateVerdict = outcome.verdict;
   const maxRepeats = outcome.othersOnly ? 1 : options.maxRepeatBlocks ?? 2;
   const repeatKey = outcome.repeatKey ?? outcome.reasons.filter((reason) => !reason.startsWith("Receipt:")).join("\n");
-  const repeats = blocks > 0 && run2.gate?.repeatKey === repeatKey ? (run2.gate.repeats ?? 1) + 1 : 1;
+  const repeats = blocks > 0 && run4.gate?.repeatKey === repeatKey ? (run4.gate.repeats ?? 1) + 1 : 1;
   const gate = { blocks, attempts: attempt, lastVerdict: outcome.verdict, reasons: outcome.reasons, repeatKey, repeats, ...outcome.receiptPath ? { receiptPath: outcome.receiptPath } : {} };
   if (outcome.verdict === "PASS" || outcome.verdict === "SKIPPED") {
     await store.endActiveRun(input.sessionId, "stopped", at, gate, outcome.receiptProblem);
@@ -1536,7 +1723,7 @@ async function gateStop(input, record6, store, stateDir, projectRoot, options, a
     const why = outcome.othersOnly ? " (the failure points only at files changed outside Claude's file tools)" : "";
     return { exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict} with the same result ${repeats} times in a row${why}; Claude was allowed to stop.` } };
   }
-  await store.recordGate(run2.runId, { ...gate, blocks: blocks + 1 });
+  await store.recordGate(run4.runId, { ...gate, blocks: blocks + 1 });
   const header = `Notched Gate ${outcome.verdict}: this task is not done yet (block ${blocks + 1} of ${maxBlocks}).`;
   const stuck = outcome.othersOnly ? ["This failure points only at files changed outside your file tools, most likely by another agent working in this tree. Do not edit their files. If it is not yours, stop and say so in your report: if the next stop gives the same result, Notched ends the run as failed and lets you stop."] : repeats === maxRepeats ? ["This is the same result as your last attempt. If the next attempt gives it again, Notched ends the run as failed and lets you stop. If you cannot fix it, stop and tell the user exactly what blocks you."] : [];
   const message2 = [header, ...outcome.reasons.map((reason) => `- ${reason}`), ...stuck, "Fix these, then finish again. UNKNOWN is not success."].join("\n");
@@ -1560,7 +1747,7 @@ function heldNudge(events, call2) {
 async function readRunEvents(stateDir, sessionId, runId) {
   let text4;
   try {
-    text4 = await readFile10(join11(stateDir, `${safeFileName(sessionId)}.jsonl`), "utf8");
+    text4 = await readFile12(join13(stateDir, `${safeFileName(sessionId)}.jsonl`), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -1583,25 +1770,25 @@ async function unseenNotes(store, sessionId, notes) {
   if (notes.length === 0) return [];
   const session = await store.loadSession(sessionId);
   const shown = new Set(session?.shownNotes ?? []);
-  const fresh = notes.filter((note) => !shown.has(noteKey(note)));
-  if (fresh.length > 0) await store.updateSession(sessionId, { shownNotes: [...shown, ...fresh.map(noteKey)].slice(-40) });
-  return fresh.length === notes.length ? fresh : ["Same Profile and setup as earlier in this session.", ...fresh];
+  const fresh2 = notes.filter((note) => !shown.has(noteKey(note)));
+  if (fresh2.length > 0) await store.updateSession(sessionId, { shownNotes: [...shown, ...fresh2.map(noteKey)].slice(-40) });
+  return fresh2.length === notes.length ? fresh2 : ["Same Profile and setup as earlier in this session.", ...fresh2];
 }
 function noteKey(note) {
   return sha256(note).slice(7, 23);
 }
-function restoredRunContext(run2, options) {
-  const lines = [`[Notched] The conversation was compacted while Notched run ${run2.runId} was working; the run is still active.`];
-  const setupLine = run2.setup?.notes?.[0];
+function restoredRunContext(run4, options) {
+  const lines = [`[Notched] The conversation was compacted while Notched run ${run4.runId} was working; the run is still active.`];
+  const setupLine = run4.setup?.notes?.[0];
   if (setupLine) lines.push(`[Notched] ${setupLine}`);
-  const todos = requirementContextLines(run2.runId, run2.requirements ?? [], options.logDir, run2.setup?.requirements ?? "required");
+  const todos = requirementContextLines(run4.runId, run4.requirements ?? [], options.logDir, run4.setup?.requirements ?? "required");
   if (todos.length > 0) lines.push(...todos.map((line) => line.startsWith("[Notched]") ? line : `[Notched] ${line}`));
-  else if (run2.backgroundPlan && !run2.backgroundPlan.arrivedAt) lines.push("[Notched] Council is still planning this run's to-dos; they reach you with a tool result.");
+  else if (run4.backgroundPlan && !run4.backgroundPlan.arrivedAt) lines.push("[Notched] Council is still planning this run's to-dos; they reach you with a tool result.");
   return lines.join("\n");
 }
 async function contextHintAtStop(store, sessionId, runId, transcriptPath, hint, at) {
-  const run2 = await store.loadRun(runId);
-  if (run2?.status !== "ended" || run2.endReason !== "stopped") return void 0;
+  const run4 = await store.loadRun(runId);
+  if (run4?.status !== "ended" || run4.endReason !== "stopped") return void 0;
   const tokens = await contextTokens(transcriptPath);
   if (tokens === void 0) return void 0;
   if (tokens < hint.minTokens) return { tokens };
@@ -1615,8 +1802,8 @@ async function contextHintAtStop(store, sessionId, runId, transcriptPath, hint, 
     message: `Notched: task finished. This session's context is about ${size} tokens, and every call reads all of it again. If your next request is a separate task, /clear first (or /compact to keep a summary); Notched's run records are kept either way.`
   };
 }
-function buildRunContext(run2, options, extra = []) {
-  const lines = [`[Notched] This prompt is Notched run ${run2.runId}.`];
+function buildRunContext(run4, options, extra = []) {
+  const lines = [`[Notched] This prompt is Notched run ${run4.runId}.`];
   if (options.protectedPaths && options.protectedPaths.length > 0) {
     lines.push(
       `[Notched] Project Rule enforced by Notched: Read, Write, Edit, MultiEdit, and NotebookEdit are blocked on paths matching ${options.protectedPaths.join(", ")}${options.protectedPaths.some(isEnvWildcard) ? ` (the .env wildcards do not cover the templates ${[...ENV_TEMPLATES].join(", ")}, which hold no secrets)` : ""}. Do not try to reach these files another way.`
@@ -1655,7 +1842,7 @@ function failedParse(rawStdin, error, options) {
   return { exitCode: HOOK_EXIT.nonBlockingError, stderr: `Notched hook input was not understood: ${error}` };
 }
 function resolveProjectRoot(input, options) {
-  return resolve4(options.projectRoot ?? process.env.CLAUDE_PROJECT_DIR ?? input.cwd);
+  return resolve5(options.projectRoot ?? process.env.CLAUDE_PROJECT_DIR ?? input.cwd);
 }
 function toProjectPath(target, projectRoot) {
   return matchProtectedPath(target, projectRoot, ["**"])?.path ?? target;
@@ -1668,15 +1855,15 @@ function hashToolInput(toolInput) {
   }
 }
 function sha256(text4) {
-  return `sha256:${createHash2("sha256").update(text4, "utf8").digest("hex")}`;
+  return `sha256:${createHash3("sha256").update(text4, "utf8").digest("hex")}`;
 }
 function describe(error) {
   return error instanceof Error ? error.message : String(error);
 }
 async function keepStateOutOfGit(projectRoot) {
   try {
-    await mkdir10(join11(projectRoot, ".notched"), { recursive: true });
-    await writeFile9(join11(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
+    await mkdir12(join13(projectRoot, ".notched"), { recursive: true });
+    await writeFile11(join13(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
   } catch {
   }
 }
@@ -1719,11 +1906,11 @@ if (isMain) {
 }
 
 // ../../packages/adapters/claude-code/src/pluginSetup.ts
-import { copyFile as copyFile2, mkdir as mkdir13, readFile as readFile15, writeFile as writeFile12 } from "node:fs/promises";
-import { join as join16 } from "node:path";
+import { copyFile as copyFile2, mkdir as mkdir15, readFile as readFile17, writeFile as writeFile14 } from "node:fs/promises";
+import { join as join18 } from "node:path";
 
 // ../../packages/profiles/src/profile.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 var EXECUTION_MODES = ["local", "hosted"];
 function droppedModeError(value) {
   return Array.isArray(value) && value.includes("official-byok") ? "Profile metadata 'executionModes' lists 'official-byok', which Notched dropped on 2026-12-05; an Official Profile runs on 'hosted'." : void 0;
@@ -1837,19 +2024,19 @@ function validateMetadata(metadata, errors) {
   }
 }
 function hashProfilePackage(profile) {
-  const digest = createHash3("sha256").update(canonicalizeJson(profile), "utf8").digest("hex");
+  const digest = createHash4("sha256").update(canonicalizeJson(profile), "utf8").digest("hex");
   return `sha256:${digest}`;
 }
 
 // ../../packages/profiles/src/library.ts
 import { existsSync as existsSync2 } from "node:fs";
-import { readdir as readdir2, readFile as readFile11 } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile13 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname7, join as join12, resolve as resolve5 } from "node:path";
+import { dirname as dirname7, join as join14, resolve as resolve6 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../../packages/profiles/src/profileV2.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash5 } from "node:crypto";
 var PROFILE_SCHEMA_V2 = "notched.profile/2";
 var BLOCK_MOMENTS = {
   triage: "prompt",
@@ -1858,6 +2045,7 @@ var BLOCK_MOMENTS = {
   "agent-guidance": "prompt",
   "supervisor-rules": "tool",
   "supervisor-model": "tool",
+  "quick-check": "tool",
   checks: "stop",
   evaluator: "stop",
   guard: "stop",
@@ -1866,6 +2054,8 @@ var BLOCK_MOMENTS = {
 var BLOCK_TYPES = Object.keys(BLOCK_MOMENTS);
 var MODEL_KINDS = ["fast", "balanced", "strong"];
 var SUPERVISOR_RULE_IDS = ["notched-state", "skip-verification", "check-changed", "repeat-without-change", "test-disabled", "edit-churn"];
+var PROBE_IDS = ["task-drift", "outside-task"];
+var ESCALATION_RULE_IDS = [...SUPERVISOR_RULE_IDS, ...PROBE_IDS, "watch"];
 var RULE_ACTIONS = ["off", "nudge", "block", "ask"];
 var OFFICIAL_PUBLISHER = "notched";
 var STABLE_ID2 = /^[a-z][a-z0-9._-]*$/;
@@ -1907,7 +2097,7 @@ function validateProfilePackageV2(value) {
   return { valid: true, errors, packageHash: hashProfilePackageV2(value) };
 }
 function hashProfilePackageV2(profile) {
-  return `sha256:${createHash4("sha256").update(canonicalizeJson(profile), "utf8").digest("hex")}`;
+  return `sha256:${createHash5("sha256").update(canonicalizeJson(profile), "utf8").digest("hex")}`;
 }
 function validateMetadataV2(metadata, errors) {
   if (metadata === void 0) return;
@@ -2078,6 +2268,10 @@ function validateBlocks(blocks, prompts, official, errors) {
         validatePromptRef(block.prompt, label, prompts, errors);
         validateModel(block.model, label, official, errors);
         break;
+      case "quick-check":
+        onlyKeys(block, ["type", "summary", "model", "settings"], label, errors);
+        validateModel(block.model, label, official, errors);
+        break;
       case "checks":
         onlyKeys(block, ["type", "summary", "settings"], label, errors);
         break;
@@ -2118,9 +2312,9 @@ function validateBlockSettings(type, settings, label, errors) {
       if (settings.threshold !== void 0 && !inRange(settings.threshold, 0, 1)) errors.push(`${label} threshold must be a number from 0 to 1.`);
       return;
     case "context":
-      onlyKeys(settings, ["conversationMessages", "shorten", "sessionRecord"], where, errors);
+      onlyKeys(settings, ["conversationMessages", "shorten", "sessionRecord", "projectNotes"], where, errors);
       if (settings.conversationMessages !== void 0 && !isInteger(settings.conversationMessages, 0, 50)) errors.push(`${label} conversationMessages must be a whole number from 0 to 50.`);
-      for (const key2 of ["shorten", "sessionRecord"]) if (settings[key2] !== void 0 && typeof settings[key2] !== "boolean") errors.push(`${label} ${key2} must be true or false.`);
+      for (const key2 of ["shorten", "sessionRecord", "projectNotes"]) if (settings[key2] !== void 0 && typeof settings[key2] !== "boolean") errors.push(`${label} ${key2} must be true or false.`);
       return;
     case "council":
       onlyKeys(settings, ["requirements", "maxTodos"], where, errors);
@@ -2128,10 +2322,22 @@ function validateBlockSettings(type, settings, label, errors) {
       if (settings.maxTodos !== void 0 && !isInteger(settings.maxTodos, 1, MAX_TODOS)) errors.push(`${label} maxTodos must be a whole number from 1 to ${MAX_TODOS}.`);
       return;
     case "supervisor-model": {
-      onlyKeys(settings, ["escalateOn"], where, errors);
+      onlyKeys(settings, ["escalateOn", "steer", "preventive", "canStop", "maxLooks"], where, errors);
       const on = settings.escalateOn;
-      if (on !== void 0 && (!Array.isArray(on) || on.length === 0 || on.some((rule) => !SUPERVISOR_RULE_IDS.includes(rule)) || new Set(on).size !== on.length)) {
-        errors.push(`${label} escalateOn must list distinct rule ids from: ${SUPERVISOR_RULE_IDS.join(", ")}.`);
+      if (on !== void 0 && (!Array.isArray(on) || on.length === 0 || on.some((rule) => !ESCALATION_RULE_IDS.includes(rule)) || new Set(on).size !== on.length)) {
+        errors.push(`${label} escalateOn must list distinct rule ids from: ${ESCALATION_RULE_IDS.join(", ")}.`);
+      }
+      for (const key2 of ["steer", "preventive", "canStop"]) if (settings[key2] !== void 0 && typeof settings[key2] !== "boolean") errors.push(`${label} ${key2} must be true or false.`);
+      if (settings.maxLooks !== void 0 && !isInteger(settings.maxLooks, 1, 8)) errors.push(`${label} maxLooks must be a whole number from 1 to 8.`);
+      if (settings.steer !== true && (settings.preventive !== void 0 || settings.canStop !== void 0 || settings.maxLooks !== void 0)) errors.push(`${label} preventive, canStop and maxLooks apply only with steer: true.`);
+      return;
+    }
+    case "quick-check": {
+      onlyKeys(settings, ["jev", "probes", "screenClaims"], where, errors);
+      for (const key2 of ["jev", "screenClaims"]) if (settings[key2] !== void 0 && typeof settings[key2] !== "boolean") errors.push(`${label} ${key2} must be true or false.`);
+      const probes = settings.probes;
+      if (probes !== void 0 && (!Array.isArray(probes) || probes.some((id) => !PROBE_IDS.includes(id)) || new Set(probes).size !== probes.length)) {
+        errors.push(`${label} probes must list distinct probes from: ${PROBE_IDS.join(", ")} (an empty list asks none while the agent works).`);
       }
       return;
     }
@@ -2483,16 +2689,16 @@ var BUILT_IN_LIBRARY_DIR = builtInLibraryDir();
 function builtInLibraryDir() {
   const here = fileURLToPath(import.meta.url);
   if (here.replaceAll("\\", "/").includes("/packages/profiles/")) return fileURLToPath(new URL("../library/", import.meta.url));
-  const nextToBundle = join12(dirname7(here), "library-builtin");
+  const nextToBundle = join14(dirname7(here), "library-builtin");
   return existsSync2(nextToBundle) ? nextToBundle : fileURLToPath(new URL("../library/", import.meta.url));
 }
-var DEFAULT_LIBRARY_DIR = join12(homedir2(), ".notched", "library");
+var DEFAULT_LIBRARY_DIR = join14(homedir2(), ".notched", "library");
 var MAX_PACKAGE_BYTES = 512 * 1024;
 async function listLibrary(options = {}) {
   const listing = { entries: [], v2Entries: [], all: [], invalid: [] };
   await collect(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "built-in", listing);
-  await collect(join12(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "retired"), "built-in", listing, true);
-  await collect(options.libraryDir ?? join12(notchedHome(), "library"), "installed", listing);
+  await collect(join14(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "retired"), "built-in", listing, true);
+  await collect(options.libraryDir ?? join14(notchedHome(), "library"), "installed", listing);
   const seen = /* @__PURE__ */ new Map();
   for (const entry of [...listing.entries, ...listing.v2Entries]) {
     const key2 = `${entry.profileId}@${entry.version}`;
@@ -2510,17 +2716,17 @@ async function listLibrary(options = {}) {
 async function collect(dir, source, listing, retired = false) {
   let names;
   try {
-    names = (await readdir2(dir)).filter((name) => name.endsWith(".json")).sort();
+    names = (await readdir3(dir)).filter((name) => name.endsWith(".json")).sort();
   } catch (error) {
     if (error.code === "ENOENT") return;
     listing.invalid.push({ path: dir, errors: [`The ${source} library folder could not be read.`] });
     return;
   }
   for (const name of names) {
-    const path = join12(dir, name);
+    const path = join14(dir, name);
     let value;
     try {
-      const bytes = await readFile11(path);
+      const bytes = await readFile13(path);
       if (bytes.length > MAX_PACKAGE_BYTES) throw new Error(`larger than ${MAX_PACKAGE_BYTES} bytes`);
       value = JSON.parse(bytes.toString("utf8").replace(/^﻿/, ""));
     } catch (error) {
@@ -2625,7 +2831,7 @@ var PROJECT_PROFILE_SCHEMA = "notched.project-profile/1";
 async function readProjectProfile(projectRoot) {
   let text4;
   try {
-    text4 = await readFile11(resolve5(projectRoot, PROJECT_PROFILE_FILE), "utf8");
+    text4 = await readFile13(resolve6(projectRoot, PROJECT_PROFILE_FILE), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "none" };
     return { state: "invalid", errors: [`${PROJECT_PROFILE_FILE} could not be read.`] };
@@ -2657,9 +2863,9 @@ function validateProjectProfileSelection(selection, entries) {
 }
 
 // ../../packages/profiles/src/choice.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdir as mkdir11, readFile as readFile12, rename as rename5, rm as rm6, writeFile as writeFile10 } from "node:fs/promises";
-import { join as join13 } from "node:path";
+import { randomUUID as randomUUID5 } from "node:crypto";
+import { mkdir as mkdir13, readFile as readFile14, rename as rename7, rm as rm6, writeFile as writeFile12 } from "node:fs/promises";
+import { join as join15 } from "node:path";
 var MACHINE_PROJECTS_FILE = "projects.json";
 var MACHINE_PROJECTS_SCHEMA = "notched.projects/1";
 async function readEditionChoice(projectRoot, environment = process.env) {
@@ -2668,12 +2874,12 @@ async function readEditionChoice(projectRoot, environment = process.env) {
   if (own.state === "invalid") return { state: "invalid", source: "project", where: `the project's ${PROJECT_PROFILE_FILE}`, errors: own.errors };
   const home = notchedHome(environment);
   const projects = await readMachineProjects(home);
-  const projectsWhere = `this machine's choice for the project (${join13(home, MACHINE_PROJECTS_FILE)})`;
+  const projectsWhere = `this machine's choice for the project (${join15(home, MACHINE_PROJECTS_FILE)})`;
   if (projects.state === "invalid") return { state: "invalid", source: "machine-project", where: projectsWhere, errors: projects.errors };
   const mine = projects.state === "ok" ? projects.projects[projectKey(projectRoot)] : void 0;
   if (mine) return { state: "ok", source: "machine-project", where: projectsWhere, selection: mine };
   const fallback = await readProjectProfile(home);
-  const defaultWhere = `this machine's default Profile (${join13(home, PROJECT_PROFILE_FILE)})`;
+  const defaultWhere = `this machine's default Profile (${join15(home, PROJECT_PROFILE_FILE)})`;
   if (fallback.state === "ok") return { state: "ok", source: "machine-default", where: defaultWhere, selection: fallback.selection };
   if (fallback.state === "invalid") return { state: "invalid", source: "machine-default", where: defaultWhere, errors: fallback.errors };
   return { state: "none" };
@@ -2681,7 +2887,7 @@ async function readEditionChoice(projectRoot, environment = process.env) {
 async function readMachineProjects(home) {
   let text4;
   try {
-    text4 = await readFile12(join13(home, MACHINE_PROJECTS_FILE), "utf8");
+    text4 = await readFile14(join15(home, MACHINE_PROJECTS_FILE), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "none" };
     return { state: "invalid", errors: [`${MACHINE_PROJECTS_FILE} could not be read.`] };
@@ -2709,16 +2915,16 @@ async function readMachineProjects(home) {
 async function writeMachineProjectChoice(projectRoot, selection, environment = process.env) {
   const home = notchedHome(environment);
   const current = await readMachineProjects(home);
-  if (current.state === "invalid") throw new Error(`Not changing ${join13(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
+  if (current.state === "invalid") throw new Error(`Not changing ${join15(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
   const projects = current.state === "ok" ? current.projects : {};
   projects[projectKey(projectRoot)] = { profileId: selection.profileId, version: selection.version, intensityId: selection.intensityId };
-  await mkdir11(home, { recursive: true });
-  const target = join13(home, MACHINE_PROJECTS_FILE);
-  const temporary = join13(home, `.${MACHINE_PROJECTS_FILE}.${process.pid}.${randomUUID3()}.tmp`);
+  await mkdir13(home, { recursive: true });
+  const target = join15(home, MACHINE_PROJECTS_FILE);
+  const temporary = join15(home, `.${MACHINE_PROJECTS_FILE}.${process.pid}.${randomUUID5()}.tmp`);
   try {
-    await writeFile10(temporary, `${JSON.stringify({ schemaVersion: MACHINE_PROJECTS_SCHEMA, projects }, null, 2)}
+    await writeFile12(temporary, `${JSON.stringify({ schemaVersion: MACHINE_PROJECTS_SCHEMA, projects }, null, 2)}
 `, { encoding: "utf8", flag: "wx" });
-    await rename5(temporary, target);
+    await rename7(temporary, target);
   } finally {
     await rm6(temporary, { force: true }).catch(() => void 0);
   }
@@ -2727,7 +2933,7 @@ async function writeMachineProjectChoice(projectRoot, selection, environment = p
 async function clearMachineProjectChoice(projectRoot, environment = process.env) {
   const home = notchedHome(environment);
   const current = await readMachineProjects(home);
-  if (current.state === "invalid") throw new Error(`Not changing ${join13(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
+  if (current.state === "invalid") throw new Error(`Not changing ${join15(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
   if (current.state === "none" || !current.projects[projectKey(projectRoot)]) return false;
   const projects = { ...current.projects };
   delete projects[projectKey(projectRoot)];
@@ -2740,12 +2946,12 @@ async function writeMachineDefaultChoice(selection, environment = process.env) {
   return replaceAtomically(home, PROJECT_PROFILE_FILE, projectProfileFileText(selection));
 }
 async function replaceAtomically(folder, name, text4) {
-  await mkdir11(folder, { recursive: true });
-  const target = join13(folder, name);
-  const temporary = join13(folder, `.${name}.${process.pid}.${randomUUID3()}.tmp`);
+  await mkdir13(folder, { recursive: true });
+  const target = join15(folder, name);
+  const temporary = join15(folder, `.${name}.${process.pid}.${randomUUID5()}.tmp`);
   try {
-    await writeFile10(temporary, text4, { encoding: "utf8", flag: "wx" });
-    await rename5(temporary, target);
+    await writeFile12(temporary, text4, { encoding: "utf8", flag: "wx" });
+    await rename7(temporary, target);
   } finally {
     await rm6(temporary, { force: true }).catch(() => void 0);
   }
@@ -2756,14 +2962,14 @@ function isRecord3(value) {
 }
 
 // ../../packages/adapters/claude-code/src/machineInstall.ts
-import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
-import { copyFile, cp, lstat, mkdir as mkdir12, readFile as readFile14, rename as rename6, rm as rm7, writeFile as writeFile11 } from "node:fs/promises";
-import { dirname as dirname8, join as join15, resolve as resolve6 } from "node:path";
+import { createHash as createHash6, randomUUID as randomUUID6 } from "node:crypto";
+import { copyFile, cp, lstat, mkdir as mkdir14, readFile as readFile16, rename as rename8, rm as rm7, writeFile as writeFile13 } from "node:fs/promises";
+import { dirname as dirname8, join as join17, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // ../../packages/adapters/claude-code/src/install.ts
-import { readFile as readFile13 } from "node:fs/promises";
-import { join as join14 } from "node:path";
+import { readFile as readFile15 } from "node:fs/promises";
+import { join as join16 } from "node:path";
 var NOTCHED_HOOK_MARKERS = ["hookEntry", "claude-code-hook", "notched-hook"];
 var MACHINE_HOOK_FLAG = "--machine";
 function notchedHookCommands(settings) {
@@ -2785,7 +2991,7 @@ function isNotchedHookCommand(command) {
 }
 async function notchedHookEventsInFile(path) {
   try {
-    const settings = JSON.parse((await readFile13(path, "utf8")).replace(/^﻿/, ""));
+    const settings = JSON.parse((await readFile15(path, "utf8")).replace(/^﻿/, ""));
     if (!isRecord(settings) || !isRecord(settings.hooks)) return [];
     return Object.entries(settings.hooks).filter(([, entries]) => Array.isArray(entries) && entries.some((entry) => isRecord(entry) && Array.isArray(entry.hooks) && entry.hooks.some((hook) => isRecord(hook) && typeof hook.command === "string" && isNotchedHookCommand(hook.command)))).map(([event]) => event);
   } catch {
@@ -2794,22 +3000,22 @@ async function notchedHookEventsInFile(path) {
 }
 async function notchedHookCommandsInFile(path) {
   try {
-    return notchedHookCommands(JSON.parse((await readFile13(path, "utf8")).replace(/^﻿/, "")));
+    return notchedHookCommands(JSON.parse((await readFile15(path, "utf8")).replace(/^﻿/, "")));
   } catch {
     return [];
   }
 }
 async function notchedInstallStatus(projectRoot, environment = process.env) {
   const dir = claudeUserConfigDir(environment);
-  const machineCommands = [...await notchedHookCommandsInFile(join14(dir, "settings.json")), ...await notchedHookCommandsInFile(join14(dir, "settings.local.json"))];
-  const failureEvents = [...await notchedHookEventsInFile(join14(dir, "settings.json")), ...await notchedHookEventsInFile(join14(dir, "settings.local.json"))];
+  const machineCommands = [...await notchedHookCommandsInFile(join16(dir, "settings.json")), ...await notchedHookCommandsInFile(join16(dir, "settings.local.json"))];
+  const failureEvents = [...await notchedHookEventsInFile(join16(dir, "settings.json")), ...await notchedHookEventsInFile(join16(dir, "settings.local.json"))];
   const machine = machineCommands.length === 0 ? "none" : machineCommands.every((command) => command.includes(MACHINE_HOOK_FLAG)) && failureEvents.includes("PostToolUseFailure") ? "current" : "outdated";
   let projectHasOwnHooks = false;
   const projectEvents = [];
   if (projectRoot) {
     for (const file of ["settings.json", "settings.local.json"]) {
-      if ((await notchedHookCommandsInFile(join14(projectRoot, ".claude", file))).length > 0) projectHasOwnHooks = true;
-      projectEvents.push(...await notchedHookEventsInFile(join14(projectRoot, ".claude", file)));
+      if ((await notchedHookCommandsInFile(join16(projectRoot, ".claude", file))).length > 0) projectHasOwnHooks = true;
+      projectEvents.push(...await notchedHookEventsInFile(join16(projectRoot, ".claude", file)));
     }
   }
   return { machine, projectHasOwnHooks, ...projectHasOwnHooks && !projectEvents.includes("PostToolUseFailure") ? { projectHooksMissFailures: true } : {} };
@@ -2817,12 +3023,12 @@ async function notchedInstallStatus(projectRoot, environment = process.env) {
 
 // ../../packages/adapters/claude-code/src/machineInstall.ts
 function defaultRepoRoot() {
-  return resolve6(dirname8(fileURLToPath2(import.meta.url)), "../../../..");
+  return resolve7(dirname8(fileURLToPath2(import.meta.url)), "../../../..");
 }
-var DEFAULT_EDITION = { profileId: "general", version: "1.0", intensityId: "standard" };
+var DEFAULT_EDITION = { profileId: "general", version: "1.1", intensityId: "standard" };
 async function defaultEdition(builtInDir) {
   try {
-    const listing = await listLibrary({ ...builtInDir ? { builtInDir } : {}, libraryDir: join15(builtInDir ?? ".", "__no_installed_profiles__") });
+    const listing = await listLibrary({ ...builtInDir ? { builtInDir } : {}, libraryDir: join17(builtInDir ?? ".", "__no_installed_profiles__") });
     const versions = listing.all.filter((entry) => entry.source === "built-in" && entry.profileId === DEFAULT_EDITION.profileId).map((entry) => entry.version);
     const newest = versions.sort(compareVersions).at(-1);
     return newest ? { ...DEFAULT_EDITION, version: newest } : { ...DEFAULT_EDITION };
@@ -2836,13 +3042,13 @@ function compareVersions(a, b) {
   return aMajor - bMajor || aMinor - bMinor;
 }
 function claudeUserSettingsPath(environment = process.env) {
-  return join15(claudeUserConfigDir(environment), "settings.json");
+  return join17(claudeUserConfigDir(environment), "settings.json");
 }
 function installedHookDir(environment = process.env) {
-  return join15(notchedHome(environment), "hook");
+  return join17(notchedHome(environment), "hook");
 }
 var INSTALLED_HOOK_FILE = "notched-hook.mjs";
-function notchedHooks(hookFile = join15(installedHookDir(), INSTALLED_HOOK_FILE)) {
+function notchedHooks(hookFile = join17(installedHookDir(), INSTALLED_HOOK_FILE)) {
   const hook = hookFile.replaceAll("\\", "/");
   const protect = ' --protect ".env" --protect ".env.*"';
   const command = (extra, timeout) => ({ type: "command", command: `node "${hook}" ${MACHINE_HOOK_FLAG}${extra}`, timeout });
@@ -2894,7 +3100,7 @@ async function planInstall(options = {}) {
   let next = cleaned;
   if (!options.remove) {
     const hooks = isRecord4(cleaned.hooks) ? { ...cleaned.hooks } : {};
-    for (const [event, entries] of Object.entries(notchedHooks(join15(installedHookDir(environment), INSTALLED_HOOK_FILE)))) hooks[event] = [...Array.isArray(hooks[event]) ? hooks[event] : [], ...entries];
+    for (const [event, entries] of Object.entries(notchedHooks(join17(installedHookDir(environment), INSTALLED_HOOK_FILE)))) hooks[event] = [...Array.isArray(hooks[event]) ? hooks[event] : [], ...entries];
     next = { ...cleaned, hooks };
   }
   const settingsAfter = `${JSON.stringify(next, null, 2)}
@@ -2903,28 +3109,28 @@ async function planInstall(options = {}) {
   const machineFiles = [];
   if (!options.remove) {
     for (const name of ["notched.council.json", "notched.supervisor.json"]) {
-      const path = join15(home, name);
-      machineFiles.push(await readRegularFile(path) !== void 0 ? { path, action: "keep" } : { path, action: "create", from: join15(repoRoot, name) });
+      const path = join17(home, name);
+      machineFiles.push(await readRegularFile(path) !== void 0 ? { path, action: "keep" } : { path, action: "create", from: join17(repoRoot, name) });
     }
-    const editionPath = join15(home, PROJECT_PROFILE_FILE);
+    const editionPath = join17(home, PROJECT_PROFILE_FILE);
     const edition = await defaultEdition();
     machineFiles.push(await readRegularFile(editionPath) !== void 0 ? { path: editionPath, action: "keep" } : { path: editionPath, action: "create", text: projectProfileFileText(edition), edition });
   }
   const duplicateWarnings = [];
   if (options.projectRoot && !options.remove) {
     for (const file of ["settings.json", "settings.local.json"]) {
-      const path = join15(options.projectRoot, ".claude", file);
+      const path = join17(options.projectRoot, ".claude", file);
       if ((await notchedHookCommandsInFile(path)).length > 0) {
         duplicateWarnings.push(`${path} has its own Notched hooks. In that project they keep deciding and the machine hooks step aside (nothing runs twice). To use the machine setup there, remove the Notched entries from that file.`);
       }
     }
   }
-  const hookCopy = options.remove ? void 0 : { from: join15(repoRoot, "apps", "claude-code-hook", "dist"), to: installedHookDir(environment) };
+  const hookCopy = options.remove ? void 0 : { from: join17(repoRoot, "apps", "claude-code-hook", "dist"), to: installedHookDir(environment) };
   return { settingsPath, settingsBefore, settingsAfter, replacedEntries: removed, machineFiles, duplicateWarnings, ...hookCopy ? { hookCopy } : {} };
 }
 async function requireBuiltHook(repoRoot) {
   await requireCurrentBuild(repoRoot);
-  const path = join15(repoRoot, "apps", "claude-code-hook", "dist", "hook.mjs");
+  const path = join17(repoRoot, "apps", "claude-code-hook", "dist", "hook.mjs");
   try {
     const metadata = await lstat(path);
     if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error("not a regular file");
@@ -2938,17 +3144,17 @@ async function requireBuiltHook(repoRoot) {
 async function requireCurrentBuild(repoRoot) {
   let manifest;
   try {
-    manifest = JSON.parse(await readFile14(join15(repoRoot, "apps", "claude-code-hook", "dist", "hook-build.json"), "utf8"));
+    manifest = JSON.parse(await readFile16(join17(repoRoot, "apps", "claude-code-hook", "dist", "hook-build.json"), "utf8"));
   } catch {
     return;
   }
   if (typeof manifest.sourceHash !== "string" || !Array.isArray(manifest.trackedFiles)) return;
-  const hash = createHash5("sha256");
+  const hash = createHash6("sha256");
   for (const file of manifest.trackedFiles) {
     if (typeof file !== "string") return;
     let content;
     try {
-      content = await readFile14(join15(repoRoot, file));
+      content = await readFile16(join17(repoRoot, file));
     } catch {
       return;
     }
@@ -2970,16 +3176,16 @@ async function applyInstall(plan) {
     done.push(`Copied the built hook to ${plan.hookCopy.to}.`);
   }
   if (plan.settingsAfter !== plan.settingsBefore) {
-    await mkdir12(dirname8(plan.settingsPath), { recursive: true });
+    await mkdir14(dirname8(plan.settingsPath), { recursive: true });
     if (plan.settingsBefore !== void 0) {
       const backup = `${plan.settingsPath}.before-notched-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
       await copyFile(plan.settingsPath, backup);
       done.push(`Saved the previous settings as ${backup}.`);
     }
-    const temporary = `${plan.settingsPath}.${process.pid}.${randomUUID4()}.tmp`;
+    const temporary = `${plan.settingsPath}.${process.pid}.${randomUUID6()}.tmp`;
     try {
-      await writeFile11(temporary, plan.settingsAfter, { encoding: "utf8", flag: "wx" });
-      await rename6(temporary, plan.settingsPath);
+      await writeFile13(temporary, plan.settingsAfter, { encoding: "utf8", flag: "wx" });
+      await rename8(temporary, plan.settingsPath);
     } finally {
       await rm7(temporary, { force: true }).catch(() => void 0);
     }
@@ -2987,10 +3193,10 @@ async function applyInstall(plan) {
   }
   for (const file of plan.machineFiles) {
     if (file.action !== "create") continue;
-    await mkdir12(dirname8(file.path), { recursive: true });
-    const text4 = file.text ?? await readFile14(file.from, "utf8");
+    await mkdir14(dirname8(file.path), { recursive: true });
+    const text4 = file.text ?? await readFile16(file.from, "utf8");
     try {
-      await writeFile11(file.path, text4, { encoding: "utf8", flag: "wx" });
+      await writeFile13(file.path, text4, { encoding: "utf8", flag: "wx" });
       done.push(`Created ${file.path}.`);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
@@ -3003,7 +3209,7 @@ async function readRegularFile(path) {
   try {
     const metadata = await lstat(path);
     if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error(`${path} is not a regular file; refusing to use it.`);
-    return await readFile14(path, "utf8");
+    return await readFile16(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw error;
@@ -3013,12 +3219,12 @@ function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 async function replaceHookCopy(from, to) {
-  const staged = `${to}.new-${process.pid}-${randomUUID4()}`;
-  const previous = `${to}.old-${process.pid}-${randomUUID4()}`;
-  await mkdir12(dirname8(to), { recursive: true });
+  const staged = `${to}.new-${process.pid}-${randomUUID6()}`;
+  const previous = `${to}.old-${process.pid}-${randomUUID6()}`;
+  await mkdir14(dirname8(to), { recursive: true });
   try {
     await cp(from, staged, { recursive: true, errorOnExist: true, force: false });
-    await rename6(join15(staged, "hook.mjs"), join15(staged, INSTALLED_HOOK_FILE));
+    await rename8(join17(staged, "hook.mjs"), join17(staged, INSTALLED_HOOK_FILE));
     let moved = false;
     try {
       await retryRename(to, previous);
@@ -3035,7 +3241,7 @@ async function replaceHookCopy(from, to) {
 async function retryRename(from, to) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename6(from, to);
+      await rename8(from, to);
       return;
     } catch (error) {
       const code = error.code;
@@ -3050,7 +3256,7 @@ var PLUGIN_STATE_FILE = "notched.plugin.json";
 var PLUGIN_STATE_SCHEMA = "notched.plugin/1";
 async function readPluginState(environment) {
   try {
-    const value = JSON.parse(await readFile15(join16(notchedHome(environment), PLUGIN_STATE_FILE), "utf8"));
+    const value = JSON.parse(await readFile17(join18(notchedHome(environment), PLUGIN_STATE_FILE), "utf8"));
     if (!(value?.schema === PLUGIN_STATE_SCHEMA && typeof value.keyInPluginSettings === "boolean" && typeof value.pluginRoot === "string" && typeof value.seenAt === "string")) return void 0;
     const pluginSettings = Array.isArray(value.pluginSettings) ? value.pluginSettings.filter((item) => typeof item === "string") : value.keyInPluginSettings ? ["OPENROUTER_API_KEY"] : [];
     return { ...value, pluginSettings };
@@ -3069,6 +3275,11 @@ function sourceWithPlugin(source, variable, state) {
 // ../../packages/adapters/claude-code/src/settings.ts
 var FILE_TOOLS = Object.keys(FILE_TOOL_PATH_FIELDS);
 
+// ../../packages/adapters/claude-code/src/symbols.ts
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+var run3 = promisify3(execFile3);
+
 // ../../packages/adapters/claude-code/src/editionSetup.ts
 var DEFAULT_RULE_ACTIONS = {
   "notched-state": "block",
@@ -3082,23 +3293,23 @@ var DEFAULT_RULE_ACTIONS = {
 // ../../packages/adapters/claude-code/src/installedHookEditions.ts
 import { spawn } from "node:child_process";
 import { existsSync as existsSync3 } from "node:fs";
-import { join as join17 } from "node:path";
+import { join as join19 } from "node:path";
 var SCHEMA = "notched.hook-edition-check/1";
 var TIMEOUT_MS = 15e3;
 function editionKey(profileId, version, editionId2) {
   return `${profileId}@${version}/${editionId2}`;
 }
-function cannotRunLine(view2, profileId, version, editionId2) {
-  if (view2.state !== "ok") return view2.message;
-  const check = view2.editions.find((item) => editionKey(item.profileId, item.version, item.editionId) === editionKey(profileId, version, editionId2));
+function cannotRunLine(view3, profileId, version, editionId2) {
+  if (view3.state !== "ok") return view3.message;
+  const check = view3.editions.find((item) => editionKey(item.profileId, item.version, item.editionId) === editionKey(profileId, version, editionId2));
   if (!check) return "Claude Code's hook did not report this Profile, so Notched cannot say whether it runs.";
   return check.runs ? void 0 : `Claude Code can't run this Profile here: ${check.reason ?? "no reason given"}`;
 }
 async function connectedHookFile(environment) {
-  const installed = join17(installedHookDir(environment), INSTALLED_HOOK_FILE);
+  const installed = join19(installedHookDir(environment), INSTALLED_HOOK_FILE);
   if (existsSync3(installed)) return installed;
   const plugin = await readPluginState(environment);
-  const fromPlugin = plugin ? join17(plugin.pluginRoot, "apps", "claude-code-hook", "dist", "hook.mjs") : void 0;
+  const fromPlugin = plugin ? join19(plugin.pluginRoot, "apps", "claude-code-hook", "dist", "hook.mjs") : void 0;
   return fromPlugin && existsSync3(fromPlugin) ? fromPlugin : void 0;
 }
 async function askInstalledHookEditions(input, environment = process.env) {
@@ -3106,13 +3317,13 @@ async function askInstalledHookEditions(input, environment = process.env) {
   if (!hook) {
     return { state: "not-installed", message: "Notched is not connected to Claude Code on this machine, so no Profile runs there yet.", editions: [] };
   }
-  return new Promise((resolve13) => {
+  return new Promise((resolve14) => {
     let settled = false;
-    const finish = (view2) => {
+    const finish = (view3) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve13(view2);
+      resolve14(view3);
     };
     const failed = (reason) => ({ state: "failed", message: `Notched could not ask Claude Code's hook which Profiles it runs: ${reason}`, editions: [] });
     const child = spawn(process.execPath, [hook, "--check-editions"], { env: { ...environment, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
@@ -3146,2561 +3357,20 @@ async function askInstalledHookEditions(input, environment = process.env) {
   });
 }
 
-// ../../packages/models/src/env.ts
-import { readFile as readFile16 } from "node:fs/promises";
-import { join as join18, resolve as resolve7 } from "node:path";
-var PROVIDER_SETTINGS = [
-  "OPENROUTER_API_KEY",
-  "OPENAI_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "GEMINI_API_KEY",
-  "JEV_API_KEY",
-  "JEV_BASE_URL",
-  "NOTCHED_CUSTOM_API_KEY",
-  "NOTCHED_CUSTOM_BASE_URL",
-  "NOTCHED_HOSTED_TOKEN",
-  "NOTCHED_HOSTED_URL"
-];
-var ALLOWED = new Set(PROVIDER_SETTINGS);
-var SETTING_LINE = new RegExp(`^\\s*(${PROVIDER_SETTINGS.join("|")})\\s*=\\s*(.*?)\\s*$`);
-async function loadProviderEnvironment(projectRoot, environment = process.env) {
-  return (await collectProviderEnvironment(projectRoot, environment)).values;
-}
-async function describeProviderSettings(projectRoot, environment = process.env) {
-  const { sources } = await collectProviderEnvironment(projectRoot, environment);
-  return Object.fromEntries(PROVIDER_SETTINGS.map((name) => [name, sources[name] ?? "missing"]));
-}
-async function collectProviderEnvironment(projectRoot, environment) {
-  const values = {};
-  const sources = {};
-  for (const key2 of ALLOWED) {
-    const value = environment[key2];
-    if (value) {
-      values[key2] = value;
-      sources[key2] = "environment";
-    }
-  }
-  if (!projectRoot) return { values, sources };
-  await readEnvFile(resolve7(projectRoot, ".env.local"), values, sources, "project", "project .env.local");
-  await readEnvFile(join18(notchedHome(environment), ".env.local"), values, sources, "machine", "Notched's per-machine .env.local");
-  return { values, sources };
-}
-async function readEnvFile(path, result2, sources, source, label) {
-  let contents;
-  try {
-    contents = await readFile16(path, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return;
-    throw new Error(`Could not load provider settings from ${label}.`);
-  }
-  for (const line of contents.split(/\r?\n/)) {
-    const match = SETTING_LINE.exec(line);
-    if (!match) continue;
-    const key2 = match[1];
-    if (result2[key2]) continue;
-    const raw = match[2];
-    const value = raw.length >= 2 && (raw.startsWith('"') && raw.endsWith('"') || raw.startsWith("'") && raw.endsWith("'")) ? raw.slice(1, -1) : raw.replace(/\s+#.*$/, "");
-    if (!value) continue;
-    result2[key2] = value;
-    sources[key2] = source;
-  }
-}
-function isMissing(error) {
-  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-// ../../packages/models/src/openrouter.ts
-var OpenRouterProvider = class {
-  constructor(options = {}) {
-    this.options = options;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
-  }
-  options;
-  id = "openrouter";
-  fetchImpl;
-  async complete(input) {
-    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
-    if (!env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY is not configured.");
-    const response = await requestWithTimeout(this.fetchImpl, `${this.options.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: input.model,
-        messages: input.messages,
-        max_tokens: input.maxOutputTokens,
-        ...(this.options.routing ?? "latency") === "default" ? {} : { provider: { sort: this.options.routing ?? "latency" } },
-        ...input.jsonSchema ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}
-      })
-    }, input.timeoutMs, input.signal);
-    if (!response.ok) throw providerError("OpenRouter", response.status);
-    const body = await response.json().catch(() => null);
-    if (!isRecord5(body) || !Array.isArray(body.choices) || !isRecord5(body.choices[0]) || !isRecord5(body.choices[0].message) || typeof body.choices[0].message.content !== "string") {
-      throw new Error("OpenRouter returned an invalid completion response.");
-    }
-    if (!isRecord5(body.usage) || !Number.isInteger(body.usage.prompt_tokens) || !Number.isInteger(body.usage.completion_tokens)) {
-      throw new Error("OpenRouter response did not include actual token usage.");
-    }
-    const cost = typeof body.usage.cost === "number" && Number.isFinite(body.usage.cost) ? body.usage.cost : void 0;
-    return {
-      answer: body.choices[0].message.content,
-      usage: { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens, ...cost !== void 0 ? { costUsd: cost } : {} },
-      modelId: typeof body.model === "string" ? body.model : input.model,
-      providerId: this.id,
-      ...isRecord5(body.choices[0]) && typeof body.choices[0].finish_reason === "string" ? { finishReason: body.choices[0].finish_reason } : {}
-    };
-  }
-};
-async function requestWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
-  timer.unref();
-  const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
-  try {
-    return await fetchImpl(url, { ...init, signal });
-  } catch (error) {
-    if (controller.signal.aborted || externalSignal?.aborted) throw new Error("Model provider request timed out.");
-    throw new Error(`Model provider request failed: ${error instanceof Error ? safeMessage(error.message) : "network error"}`);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-function providerError(provider, status2) {
-  return new Error(`${provider} request failed with HTTP ${status2}. Response details were omitted to protect credentials and prompt data.`);
-}
-function safeMessage(message2) {
-  return message2.replace(/https?:\/\/[^\s]+/g, "<url>").slice(0, 180);
-}
-function isRecord5(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/models/src/jev.ts
-var JevProvider = class {
-  constructor(options = {}) {
-    this.options = options;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
-  }
-  options;
-  id = "jev";
-  fetchImpl;
-  async complete(input) {
-    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
-    if (!env.JEV_API_KEY) throw new Error("JEV_API_KEY is not configured.");
-    const booleanQuestion = readSingleBooleanSchema(input.jsonSchema?.schema);
-    const state = input.messages.map(({ role, content }) => `${role.toUpperCase()}: ${content}`).join("\n\n");
-    const baseUrl = validateBaseUrl(env.JEV_BASE_URL ?? "https://api.typesafe.ai");
-    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/v1/systemone`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.JEV_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model: input.model, state, questions: { answer: { type: "noul", instructions: booleanQuestion.instructions } } })
-    }, input.timeoutMs, input.signal);
-    if (!response.ok) throw providerError("Jev", response.status);
-    const body = await response.json().catch(() => null);
-    if (!isRecord6(body) || !isRecord6(body.answers) || !isRecord6(body.answers.answer) || typeof body.answers.answer.noul !== "number" || body.answers.answer.noul < 0 || body.answers.answer.noul > 1 || !isRecord6(body.usage) || !Number.isInteger(body.usage.input_tokens) || !Number.isInteger(body.usage.output_tokens)) {
-      throw new Error("Jev returned an invalid System One response or omitted actual token usage.");
-    }
-    const selected = body.answers.answer.noul >= 0.5;
-    return {
-      answer: JSON.stringify({ [booleanQuestion.property]: selected }),
-      usage: { inputTokens: body.usage.input_tokens, outputTokens: body.usage.output_tokens },
-      modelId: typeof body.model === "string" ? body.model : input.model,
-      providerId: this.id,
-      decisionProbability: body.answers.answer.noul
-    };
-  }
-};
-function readSingleBooleanSchema(schema) {
-  if (!schema || schema.type !== "object" || !isRecord6(schema.properties) || Object.keys(schema.properties).length !== 1) {
-    throw new Error("Jev provider supports only a JSON object schema with one required boolean property; System One is not a general JSON chat endpoint.");
-  }
-  const property = Object.keys(schema.properties)[0];
-  const spec = schema.properties[property];
-  if (!isRecord6(spec) || spec.type !== "boolean") {
-    throw new Error("Jev provider requires one boolean property.");
-  }
-  if (!Array.isArray(schema.required) || !schema.required.includes(property)) throw new Error("Jev provider requires the boolean property to be required.");
-  const instructions = typeof spec.description === "string" ? spec.description : `Is the answer to this request yes? The returned boolean should mean: ${property}.`;
-  return { property, instructions };
-}
-function validateBaseUrl(value) {
-  try {
-    const url = new URL(value);
-    const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(local && url.protocol === "http:") || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
-      throw new Error();
-    }
-    return url.origin;
-  } catch {
-    throw new Error("JEV_BASE_URL must be an HTTPS origin (HTTP is allowed for localhost only).");
-  }
-}
-function isRecord6(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/models/src/openaiCompatible.ts
-var OpenAICompatibleProvider = class {
-  constructor(options) {
-    this.options = options;
-    this.id = options.id;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
-  }
-  options;
-  id;
-  fetchImpl;
-  async complete(input) {
-    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
-    const key2 = env[this.options.keyVariable];
-    if (this.options.keyRequired && !key2) throw new Error(`${String(this.options.keyVariable)} is not configured.`);
-    const baseUrl = this.resolveBaseUrl(env);
-    const messages = this.options.structuredOutput === "prompt" && input.jsonSchema ? withJsonInstruction(input.messages, input.jsonSchema.schema) : input.messages;
-    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: { ...key2 ? { Authorization: `Bearer ${key2}` } : {}, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: input.model,
-        messages,
-        max_tokens: input.maxOutputTokens,
-        ...input.jsonSchema && this.options.structuredOutput === "json_schema" ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}
-      })
-    }, input.timeoutMs, input.signal);
-    if (!response.ok) throw providerError(this.options.displayName, response.status);
-    const body = await response.json().catch(() => null);
-    const choice = isRecord7(body) && Array.isArray(body.choices) && isRecord7(body.choices[0]) ? body.choices[0] : void 0;
-    if (!choice || !isRecord7(choice.message) || typeof choice.message.content !== "string") {
-      throw new Error(`${this.options.displayName} returned an invalid completion response.`);
-    }
-    const usage = isRecord7(body) ? body.usage : void 0;
-    if (!isRecord7(usage) || !Number.isInteger(usage.prompt_tokens) || !Number.isInteger(usage.completion_tokens)) {
-      throw new Error(`${this.options.displayName} response did not include actual token usage.`);
-    }
-    return {
-      answer: input.jsonSchema ? jsonAnswer(choice.message.content) : choice.message.content,
-      usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },
-      modelId: isRecord7(body) && typeof body.model === "string" ? body.model : input.model,
-      providerId: this.id,
-      ...typeof choice.finish_reason === "string" ? { finishReason: choice.finish_reason } : {}
-    };
-  }
-  resolveBaseUrl(env) {
-    const raw = this.options.baseUrl ?? (this.options.baseUrlVariable ? env[this.options.baseUrlVariable] : void 0);
-    if (!raw) throw new Error(`${String(this.options.baseUrlVariable ?? "base URL")} is not configured.`);
-    return validateBaseUrl2(raw, String(this.options.baseUrlVariable ?? this.options.displayName));
-  }
-};
-function validateBaseUrl2(value, label) {
-  try {
-    const url = new URL(value);
-    const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(local && url.protocol === "http:") || url.username || url.password || url.search || url.hash) throw new Error();
-    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
-  } catch {
-    throw new Error(`${label} must be an HTTPS URL (HTTP is allowed for localhost only), without credentials or a query.`);
-  }
-}
-function withJsonInstruction(messages, schema) {
-  const instruction = `Answer with only one JSON object that matches this JSON Schema. No prose, no code fences.
-${JSON.stringify(schema)}`;
-  return [{ role: "system", content: instruction }, ...messages];
-}
-function jsonAnswer(text4) {
-  const trimmed = text4.trim();
-  if (parses(trimmed)) return trimmed;
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)?.[1]?.trim();
-  if (fenced && parses(fenced)) return fenced;
-  const start = trimmed.indexOf("{");
-  if (start >= 0) {
-    let depth = 0;
-    let inString = false;
-    for (let index = start; index < trimmed.length; index += 1) {
-      const char = trimmed[index];
-      if (inString) {
-        if (char === "\\") index += 1;
-        else if (char === '"') inString = false;
-        continue;
-      }
-      if (char === '"') inString = true;
-      else if (char === "{") depth += 1;
-      else if (char === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          const candidate = trimmed.slice(start, index + 1);
-          if (parses(candidate)) return candidate;
-          break;
-        }
-      }
-    }
-  }
-  return trimmed;
-}
-function parses(text4) {
-  try {
-    const value = JSON.parse(text4);
-    return typeof value === "object" && value !== null;
-  } catch {
-    return false;
-  }
-}
-function isRecord7(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/models/src/anthropic.ts
-var AnthropicProvider = class {
-  constructor(options = {}) {
-    this.options = options;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
-  }
-  options;
-  id = "anthropic";
-  fetchImpl;
-  async complete(input) {
-    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
-    if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not configured.");
-    const messages = input.jsonSchema ? withJsonInstruction(input.messages, input.jsonSchema.schema) : input.messages;
-    const system = messages.filter((message2) => message2.role === "system").map((message2) => message2.content).join("\n\n");
-    const turns = messages.filter((message2) => message2.role !== "system").map(({ role, content }) => ({ role, content }));
-    const response = await requestWithTimeout(this.fetchImpl, `${this.options.baseUrl ?? "https://api.anthropic.com"}/v1/messages`, {
-      method: "POST",
-      headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: input.model, max_tokens: input.maxOutputTokens, ...system ? { system } : {}, messages: turns })
-    }, input.timeoutMs, input.signal);
-    if (!response.ok) throw providerError("Anthropic", response.status);
-    const body = await response.json().catch(() => null);
-    if (!isRecord8(body) || !Array.isArray(body.content)) throw new Error("Anthropic returned an invalid message response.");
-    const text4 = body.content.filter((part) => isRecord8(part) && part.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
-    if (!isRecord8(body.usage) || !Number.isInteger(body.usage.input_tokens) || !Number.isInteger(body.usage.output_tokens)) {
-      throw new Error("Anthropic response did not include actual token usage.");
-    }
-    return {
-      answer: input.jsonSchema ? jsonAnswer(text4) : text4,
-      usage: { inputTokens: body.usage.input_tokens, outputTokens: body.usage.output_tokens },
-      modelId: typeof body.model === "string" ? body.model : input.model,
-      providerId: this.id,
-      ...typeof body.stop_reason === "string" ? { finishReason: body.stop_reason } : {}
-    };
-  }
-};
-function isRecord8(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/models/src/hosted.ts
-var HOSTED_DEFAULT_URL = "https://api.notched.dev/v1";
-var HOSTED_KINDS = ["fast", "balanced", "strong"];
-var HOSTED_LIMITS = { maxMessages: 64, maxTotalChars: 4e5, maxOutputTokens: 8e3, maxTimeoutMs: 12e4 };
-var PROFILE_ID2 = /^[a-z0-9][a-z0-9._\/-]{0,63}$/;
-var PROFILE_VERSION3 = /^\d{1,4}\.\d{1,4}$/;
-var PROFILE_STEP = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-function hostedProfileField(step) {
-  if (!step || typeof step.profileId !== "string" || typeof step.version !== "string" || typeof step.step !== "string") return void 0;
-  if (!PROFILE_ID2.test(step.profileId) || !PROFILE_VERSION3.test(step.version) || !PROFILE_STEP.test(step.step)) return void 0;
-  return { id: step.profileId, version: step.version, step: step.step };
-}
-function isHostedKind(value) {
-  return typeof value === "string" && HOSTED_KINDS.includes(value);
-}
-var HostedError = class extends Error {
-  constructor(status2, code, message2, periodEndsAt, retryAfterMs) {
-    super(message2);
-    this.status = status2;
-    this.code = code;
-    this.periodEndsAt = periodEndsAt;
-    this.retryAfterMs = retryAfterMs;
-    this.name = "HostedError";
-  }
-  status;
-  code;
-  periodEndsAt;
-  retryAfterMs;
-  /** A refusal that will not go away by retrying now: preflight should fail on it rather than call again. */
-  get blocking() {
-    return this.code === "token-invalid" || this.code === "allowance-used";
-  }
-};
-var MAX_RETRY_WAIT_MS = 1e4;
-var HostedProvider = class {
-  constructor(options = {}) {
-    this.options = options;
-    this.fetchImpl = options.fetch ?? globalThis.fetch;
-  }
-  options;
-  id = "hosted";
-  fetchImpl;
-  async complete(input) {
-    if (!isHostedKind(input.model)) throw new Error(`Notched Hosted takes a kind, not a model: use fast, balanced or strong (got '${clip(input.model)}').`);
-    if (!input.purpose) throw new Error("Notched Hosted needs to know which Notched step is calling; this call did not say.");
-    const { baseUrl, token } = await this.settings();
-    const profile = hostedProfileField(input.profileStep);
-    const request = {
-      role: input.purpose,
-      kind: input.model,
-      ...profile ? { profile } : {},
-      messages: input.messages,
-      ...input.jsonSchema ? { jsonSchema: input.jsonSchema } : {},
-      maxOutputTokens: Math.min(input.maxOutputTokens, HOSTED_LIMITS.maxOutputTokens),
-      timeoutMs: Math.min(input.timeoutMs, HOSTED_LIMITS.maxTimeoutMs)
-    };
-    const send = () => requestWithTimeout(this.fetchImpl, `${baseUrl}/calls`, { method: "POST", headers: this.headers(token, true), body: JSON.stringify(request) }, input.timeoutMs, input.signal);
-    let response = await send();
-    if (response.status === 429) {
-      const refusal = await readError(response);
-      if (refusal.retryAfterMs === void 0 || refusal.retryAfterMs > MAX_RETRY_WAIT_MS || input.signal?.aborted) throw refusal;
-      await (this.options.sleep ?? sleep)(refusal.retryAfterMs);
-      response = await send();
-    }
-    if (!response.ok) throw await readError(response);
-    const body = await response.json().catch(() => null);
-    if (!isRecord9(body) || typeof body.answer !== "string" || !isAllowance(body.allowance)) throw new Error("Notched Hosted returned an invalid response.");
-    return {
-      answer: body.answer,
-      usage: { allowanceShare: body.allowance.callShare },
-      modelId: input.model,
-      providerId: this.id,
-      ...typeof body.finishReason === "string" ? { finishReason: body.finishReason } : {},
-      ...body.modelFrom === "profile" || body.modelFrom === "kind" ? { hostedModelFrom: body.modelFrom } : {}
-    };
-  }
-  /** This period's use of the plan, for status, doctor and Desktop when they are shown. Throws HostedError on refusal. */
-  async allowance(timeoutMs = 5e3) {
-    const { baseUrl, token } = await this.settings();
-    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/allowance`, { method: "GET", headers: this.headers(token, false) }, timeoutMs);
-    if (!response.ok) throw await readError(response);
-    const body = await response.json().catch(() => null);
-    if (!isRecord9(body) || typeof body.plan !== "string" || !isShare(body.periodUsed) || !isTime(body.periodEndsAt)) throw new Error("Notched Hosted returned an invalid allowance.");
-    return { plan: body.plan, periodUsed: body.periodUsed, periodEndsAt: body.periodEndsAt };
-  }
-  /** Who this token belongs to, the plan and this period's use. Throws HostedError on refusal. */
-  async account(timeoutMs = 5e3) {
-    const { baseUrl, token } = await this.settings();
-    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/account`, { method: "GET", headers: this.headers(token, false) }, timeoutMs);
-    if (!response.ok) throw await readError(response);
-    const body = await response.json().catch(() => null);
-    if (!isRecord9(body) || !isRecord9(body.account) || typeof body.account.name !== "string" || typeof body.plan !== "string" || !isShare(body.periodUsed) || !isTime(body.periodEndsAt) || !isRecord9(body.token) || typeof body.token.label !== "string") {
-      throw new Error("Notched Hosted returned an invalid account.");
-    }
-    return { account: { name: clip(body.account.name, 120) }, plan: clip(body.plan, 60), periodUsed: body.periodUsed, periodEndsAt: body.periodEndsAt, token: { label: clip(body.token.label, 120) } };
-  }
-  /** Revokes the token in use (sign out). A token the server no longer accepts counts as revoked. */
-  async revokeToken(timeoutMs = 5e3) {
-    const { baseUrl, token } = await this.settings();
-    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/token`, { method: "DELETE", headers: this.headers(token, false) }, timeoutMs);
-    if (response.ok || response.status === 401) return;
-    throw await readError(response);
-  }
-  async settings() {
-    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
-    if (!env.NOTCHED_HOSTED_TOKEN) throw new HostedError(401, "token-invalid", "NOTCHED_HOSTED_TOKEN is not configured.");
-    return { baseUrl: hostedBaseUrl(env), token: env.NOTCHED_HOSTED_TOKEN };
-  }
-  headers(token, json) {
-    return { Authorization: `Bearer ${token}`, "Notched-Client": `notched/${this.options.clientVersion ?? "dev"}`, ...json ? { "Content-Type": "application/json" } : {} };
-  }
-};
-function hostedBaseUrl(env) {
-  const raw = env.NOTCHED_HOSTED_URL ?? HOSTED_DEFAULT_URL;
-  if (!raw) throw new Error("NOTCHED_HOSTED_URL is not configured (Notched Hosted's address comes with your token).");
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error("NOTCHED_HOSTED_URL is not a valid URL.");
-  }
-  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error("NOTCHED_HOSTED_URL must use https (http only for localhost).");
-  if (url.username || url.password || url.search || url.hash) throw new Error("NOTCHED_HOSTED_URL must not carry credentials, a query or a fragment.");
-  return url.toString().replace(/\/+$/, "");
-}
-function hostedConnectUrl(baseUrl, params) {
-  const url = new URL("/connect", new URL(baseUrl).origin);
-  url.searchParams.set("redirect_uri", params.redirectUri);
-  url.searchParams.set("state", params.state);
-  url.searchParams.set("code_challenge", params.codeChallenge);
-  url.searchParams.set("code_challenge_method", "S256");
-  url.searchParams.set("device", params.device.slice(0, 60));
-  return url.toString();
-}
-async function exchangeHostedConnectCode(baseUrl, input, options = {}) {
-  const response = await requestWithTimeout(options.fetch ?? globalThis.fetch, `${baseUrl}/connect/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code: input.code, code_verifier: input.codeVerifier, redirect_uri: input.redirectUri })
-  }, options.timeoutMs ?? 1e4);
-  if (!response.ok) throw await readError(response);
-  const body = await response.json().catch(() => null);
-  if (!isRecord9(body) || typeof body.token !== "string" || body.token.length < 16 || /\s/.test(body.token) || typeof body.label !== "string") throw new Error("Notched Hosted returned an invalid token response.");
-  return { token: body.token, label: clip(body.label, 120) };
-}
-async function readError(response) {
-  const body = await response.json().catch(() => null);
-  const error = isRecord9(body) && isRecord9(body.error) ? body.error : void 0;
-  const code = typeof error?.code === "string" ? error.code : "unexpected";
-  const fallback = response.status === 401 ? "The Notched Hosted token was not accepted." : `Notched Hosted request failed with HTTP ${response.status}.`;
-  const message2 = typeof error?.message === "string" && error.message.length > 0 ? clip(error.message, 300) : fallback;
-  const periodEndsAt = isTime(error?.periodEndsAt) ? error.periodEndsAt : void 0;
-  const retryAfterMs = typeof error?.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0 ? error.retryAfterMs : void 0;
-  return new HostedError(response.status, code, message2, periodEndsAt, retryAfterMs);
-}
-function isAllowance(value) {
-  return isRecord9(value) && isShare(value.callShare) && isShare(value.periodUsed) && isTime(value.periodEndsAt);
-}
-function isShare(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
-}
-function isTime(value) {
-  return typeof value === "string" && !Number.isNaN(Date.parse(value));
-}
-function isRecord9(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function clip(value, max = 60) {
-  return value.length > max ? `${value.slice(0, max)}\u2026` : value;
-}
-function sleep(ms) {
-  return new Promise((resolve13) => {
-    setTimeout(resolve13, ms).unref();
-  });
-}
-
-// ../../packages/models/src/registry.ts
-var PROVIDER_IDS = ["openrouter", "openai", "anthropic", "google", "jev", "custom", "hosted"];
-var PROVIDERS = {
-  openrouter: { id: "openrouter", name: "OpenRouter", keyVariable: "OPENROUTER_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: true, note: "Many models through one key; reports the cost of each call." },
-  openai: { id: "openai", name: "OpenAI", keyVariable: "OPENAI_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "OpenAI's own API." },
-  anthropic: { id: "anthropic", name: "Anthropic", keyVariable: "ANTHROPIC_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "Anthropic's own API." },
-  google: { id: "google", name: "Google Gemini", keyVariable: "GEMINI_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "Gemini through its OpenAI-compatible endpoint." },
-  jev: { id: "jev", name: "Jev", keyVariable: "JEV_API_KEY", extraVariables: ["JEV_BASE_URL"], keyRequired: true, structured: false, reportsCost: false, note: "Fast, cheap yes/no decisions. Recommended for triage; cannot plan or review." },
-  custom: { id: "custom", name: "Custom (OpenAI-compatible)", keyVariable: "NOTCHED_CUSTOM_API_KEY", extraVariables: ["NOTCHED_CUSTOM_BASE_URL"], keyRequired: false, structured: true, reportsCost: false, note: "Any OpenAI-compatible address, such as a model running on this machine. The key is optional." },
-  hosted: { id: "hosted", name: "Notched Hosted", keyVariable: "NOTCHED_HOSTED_TOKEN", extraVariables: ["NOTCHED_HOSTED_URL"], keyRequired: true, structured: true, reportsCost: false, plan: true, note: "Notched's own service: no model key of your own; calls use your plan's allowance. Models are kinds: fast, balanced, strong." }
-};
-function isProviderId(value) {
-  return typeof value === "string" && PROVIDER_IDS.includes(value);
-}
-var PROVIDER_SETTING_NAMES = [
-  ...new Set(PROVIDER_IDS.flatMap((id) => [PROVIDERS[id].keyVariable, ...PROVIDERS[id].extraVariables]))
-];
-function createProvider(id, options = {}) {
-  const shared = { ...options.projectRoot ? { projectRoot: options.projectRoot } : {}, ...options.getEnvironment ? { getEnvironment: options.getEnvironment } : {}, ...options.fetch ? { fetch: options.fetch } : {} };
-  switch (id) {
-    case "openrouter":
-      return new OpenRouterProvider(shared);
-    case "jev":
-      return new JevProvider(shared);
-    case "anthropic":
-      return new AnthropicProvider(shared);
-    case "openai":
-      return new OpenAICompatibleProvider({ ...shared, id, displayName: "OpenAI", baseUrl: "https://api.openai.com/v1", keyVariable: "OPENAI_API_KEY", keyRequired: true, structuredOutput: "json_schema" });
-    case "google":
-      return new OpenAICompatibleProvider({ ...shared, id, displayName: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyVariable: "GEMINI_API_KEY", keyRequired: true, structuredOutput: "json_schema" });
-    case "custom":
-      return new OpenAICompatibleProvider({ ...shared, id, displayName: "Custom provider", baseUrlVariable: "NOTCHED_CUSTOM_BASE_URL", keyVariable: "NOTCHED_CUSTOM_API_KEY", keyRequired: false, structuredOutput: "prompt" });
-    case "hosted":
-      return new HostedProvider(shared);
-  }
-}
-function providerReady(id, env) {
-  const info = PROVIDERS[id];
-  if (info.keyRequired && !env[info.keyVariable]) return false;
-  return info.extraVariables.every((name) => name === "JEV_BASE_URL" || name === "NOTCHED_HOSTED_URL" && HOSTED_DEFAULT_URL !== void 0 || Boolean(env[name]));
-}
-
-// src/modelSettings.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
-import { chmod, mkdir as mkdir15, readFile as readFile21, rename as rename7, rm as rm9, writeFile as writeFile14 } from "node:fs/promises";
-import { join as join20 } from "node:path";
-
-// ../../packages/council/src/config.ts
-import { readFile as readFile17 } from "node:fs/promises";
-var HOSTED_KIND_ERROR = (field) => `${field} must be fast, balanced or strong on Notched Hosted, which picks the model itself.`;
-var COUNCIL_CONFIG_FILE = "notched.council.json";
-var MEMBERS = ["judge", "pragmatist", "visionary"];
-var COUNCIL_RUNTIME_PROVIDERS = PROVIDER_IDS;
-var MODEL_ID2 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
-async function loadCouncilConfig(projectRoot, options = {}) {
-  const found = findConfigFile(projectRoot, COUNCIL_CONFIG_FILE);
-  if (!found) throw Object.assign(new Error(`No ${COUNCIL_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
-  let value = JSON.parse(await readFile17(found.path, "utf8"));
-  const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
-  if (own?.council !== void 0) {
-    const base = validateCouncilSettings(value);
-    if (!base.settings) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${base.errors.join(" ")}`);
-    const layered = applyCouncilProfileSettings(base.settings, own.council);
-    if (!layered.settings) throw new Error(`Invalid Council settings in ${own.path}: ${layered.errors.join(" ")}`);
-    value = JSON.parse(councilSettingsFileText(layered.settings));
-  }
-  const parsed = validateCouncilConfig(value);
-  if (!parsed.config) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${parsed.errors.join(" ")}`);
-  return parsed.config;
-}
-function validateCouncilConfig(value) {
-  const parsed = validateCouncilSettings(value);
-  if (!parsed.settings) return { errors: parsed.errors };
-  const settings = parsed.settings;
-  let triage;
-  let triageModels;
-  if (settings.triage) {
-    const [first, second] = settings.triage.models;
-    if (settings.triage.models.length === 2 && first?.provider === "jev" && second?.provider === "openrouter") {
-      triage = { confidenceThreshold: settings.triage.confidenceThreshold, jev: { model: first.model }, openrouter: { model: second.model } };
-    } else {
-      triageModels = { confidenceThreshold: settings.triage.confidenceThreshold, models: settings.triage.models.map((item) => ({ ...item })) };
-    }
-  }
-  return {
-    config: {
-      schemaVersion: settings.schemaVersion,
-      tier: "cheap",
-      budgets: settings.budgets,
-      members: settings.members.map((member) => ({ id: member.id, provider: member.provider, model: member.model })),
-      ...triage ? { triage } : {},
-      ...triageModels ? { triageModels } : {}
-    },
-    errors: []
-  };
-}
-function applyCouncilProfileSettings(base, section) {
-  if (!record(section)) return { errors: ["council must be an object."] };
-  const errors = [];
-  exactKeys(section, ["members", "triage"], "council", errors);
-  if (section.triage !== void 0 && section.triage !== null) {
-    if (!record(section.triage)) errors.push("council.triage must be an object or null.");
-    else exactKeys(section.triage, ["confidenceThreshold", "models"], "council.triage", errors);
-  }
-  if (errors.length) return { errors };
-  const triage = section.triage === null ? void 0 : section.triage !== void 0 ? { confidenceThreshold: section.triage.confidenceThreshold ?? base.triage?.confidenceThreshold ?? 0.8, models: section.triage.models } : base.triage;
-  return validateCouncilSettings({
-    schemaVersion: triage ? "notched.council/2" : "notched.council/1",
-    tier: "cheap",
-    budgets: base.budgets,
-    members: section.members ?? base.members,
-    ...triage ? { triage } : {}
-  });
-}
-function validateCouncilSettings(value) {
-  const errors = [];
-  if (!record(value)) return { errors: ["Council config must be an object."] };
-  const version = value.schemaVersion;
-  if (version !== "notched.council/1" && version !== "notched.council/2") errors.push("schemaVersion must be 'notched.council/1' or 'notched.council/2'.");
-  exactKeys(value, version === "notched.council/2" ? ["schemaVersion", "tier", "budgets", "members", "triage"] : ["schemaVersion", "tier", "budgets", "members"], "config", errors);
-  if (value.tier !== "cheap") errors.push("tier must be 'cheap'.");
-  if (!record(value.budgets)) errors.push("budgets must be an object.");
-  const budgets = record(value.budgets) ? value.budgets : {};
-  exactKeys(budgets, ["maxTotalTokens", "maxCostUsd", "maxTimeMs", "maxOutputTokensPerCall"], "budgets", errors);
-  integerRange(budgets.maxTotalTokens, 1, 1e5, "budgets.maxTotalTokens", errors);
-  numberRange(budgets.maxCostUsd, 1e-6, 100, "budgets.maxCostUsd", errors);
-  integerRange(budgets.maxTimeMs, 1e3, 12e4, "budgets.maxTimeMs", errors);
-  integerRange(budgets.maxOutputTokensPerCall, 32, 16384, "budgets.maxOutputTokensPerCall", errors);
-  if (!Array.isArray(value.members) || value.members.length !== 3) errors.push("members must contain exactly judge, pragmatist, and visionary.");
-  const members = [];
-  if (Array.isArray(value.members)) {
-    const ids = [];
-    for (const [index, item] of value.members.entries()) {
-      const label = `members[${index}]`;
-      if (!record(item)) {
-        errors.push(`${label} must be an object.`);
-        continue;
-      }
-      exactKeys(item, ["id", "provider", "model"], label, errors);
-      if (typeof item.id !== "string" || !MEMBERS.includes(item.id)) errors.push(`${label}.id is not a Cheap-tier member.`);
-      else ids.push(item.id);
-      if (!isProviderId(item.provider)) errors.push(`${label}.provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
-      if (typeof item.model !== "string" || !item.model.trim() || !MODEL_ID2.test(item.model)) errors.push(`${label}.model must be a non-empty provider model ID.`);
-      else if (item.provider === "hosted" && !isHostedKind(item.model)) errors.push(HOSTED_KIND_ERROR(`${label}.model`));
-      if (MEMBERS.includes(item.id) && isProviderId(item.provider) && typeof item.model === "string" && item.model.trim() && MODEL_ID2.test(item.model)) {
-        members.push({ id: item.id, provider: item.provider, model: item.model });
-      }
-    }
-    if (new Set(ids).size !== 3 || MEMBERS.some((id) => !ids.includes(id))) errors.push("members must declare each Cheap-tier member exactly once.");
-  }
-  let triage;
-  if (version === "notched.council/2") {
-    if (!record(value.triage)) errors.push("triage must be an object in schema version 2.");
-    else if ("models" in value.triage) {
-      exactKeys(value.triage, ["confidenceThreshold", "models"], "triage", errors);
-      numberRange(value.triage.confidenceThreshold, 0.5, 1, "triage.confidenceThreshold", errors);
-      const models = [];
-      if (!Array.isArray(value.triage.models) || value.triage.models.length < 1 || value.triage.models.length > 2) errors.push("triage.models must list one or two models.");
-      else for (const [index, item] of value.triage.models.entries()) {
-        const label = `triage.models[${index}]`;
-        if (!record(item)) {
-          errors.push(`${label} must be an object.`);
-          continue;
-        }
-        exactKeys(item, ["provider", "model"], label, errors);
-        if (!isProviderId(item.provider)) errors.push(`${label}.provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
-        if (typeof item.model !== "string" || !item.model.trim() || !MODEL_ID2.test(item.model)) errors.push(`${label}.model must be a non-empty provider model ID.`);
-        else if (item.provider === "hosted" && !isHostedKind(item.model)) errors.push(HOSTED_KIND_ERROR(`${label}.model`));
-        if (isProviderId(item.provider) && typeof item.model === "string" && MODEL_ID2.test(item.model)) models.push({ provider: item.provider, model: item.model });
-      }
-      if (typeof value.triage.confidenceThreshold === "number" && models.length === (Array.isArray(value.triage.models) ? value.triage.models.length : -1)) {
-        triage = { confidenceThreshold: value.triage.confidenceThreshold, models };
-      }
-    } else {
-      exactKeys(value.triage, ["confidenceThreshold", "jev", "openrouter"], "triage", errors);
-      numberRange(value.triage.confidenceThreshold, 0.5, 1, "triage.confidenceThreshold", errors);
-      const jev = parseTriageModel(value.triage.jev, "triage.jev", errors);
-      const openrouter = parseTriageModel(value.triage.openrouter, "triage.openrouter", errors);
-      if (jev && openrouter && typeof value.triage.confidenceThreshold === "number") {
-        triage = { confidenceThreshold: value.triage.confidenceThreshold, models: [{ provider: "jev", model: jev.model }, { provider: "openrouter", model: openrouter.model }] };
-      }
-    }
-  }
-  if (errors.length) return { errors };
-  return { settings: { schemaVersion: version, tier: "cheap", budgets, members, ...triage ? { triage } : {} }, errors };
-}
-function councilSettingsFileText(settings) {
-  const triage = settings.triage ? settings.triage.models.length === 2 && settings.triage.models[0].provider === "jev" && settings.triage.models[1].provider === "openrouter" ? { confidenceThreshold: settings.triage.confidenceThreshold, jev: { model: settings.triage.models[0].model }, openrouter: { model: settings.triage.models[1].model } } : { confidenceThreshold: settings.triage.confidenceThreshold, models: settings.triage.models } : void 0;
-  const value = { schemaVersion: triage ? "notched.council/2" : settings.schemaVersion, tier: "cheap", budgets: settings.budgets, members: settings.members, ...triage ? { triage } : {} };
-  return `${JSON.stringify(value, null, 2)}
-`;
-}
-function parseTriageModel(value, path, errors) {
-  if (!record(value)) {
-    errors.push(`${path} must be an object.`);
-    return void 0;
-  }
-  exactKeys(value, ["model"], path, errors);
-  if (typeof value.model !== "string" || !value.model.trim() || !MODEL_ID2.test(value.model)) {
-    errors.push(`${path}.model must be a non-empty provider model ID.`);
-    return void 0;
-  }
-  return { model: value.model };
-}
-function exactKeys(object, allowed, path, errors) {
-  for (const key2 of Object.keys(object)) if (!allowed.includes(key2)) errors.push(`${path}.${key2} is not permitted.`);
-}
-function record(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function integerRange(value, min, max, field, errors) {
-  if (!Number.isSafeInteger(value) || value < min || value > max) errors.push(`${field} must be an integer from ${min} to ${max}.`);
-}
-function numberRange(value, min, max, field, errors) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) errors.push(`${field} must be a number from ${min} to ${max}.`);
-}
-
-// ../../packages/council/src/council.ts
-var FINAL_SCHEMA = requirementSchema("notched_council_final");
-var MEMBER_SCHEMA = requirementSchema("notched_council_proposal");
-function requirementSchema(name) {
-  return {
-    name,
-    strict: true,
-    schema: {
-      type: "object",
-      additionalProperties: false,
-      properties: { requirements: { type: "array", items: { type: "object", additionalProperties: false, properties: {
-        id: { type: "string" },
-        description: { type: "string" },
-        checkMethod: { type: "string" },
-        probe: { type: "string" }
-      }, required: ["id", "description", "checkMethod", "probe"] } } },
-      required: ["requirements"]
-    }
-  };
-}
-
-// ../../packages/picker/src/index.ts
-import { execFile as execFile2 } from "node:child_process";
-import { promisify as promisify2 } from "node:util";
-
-// ../../packages/checks/src/runner.ts
-var MAX_OUTPUT_LIMIT = 16 * 1024 * 1024;
-
-// ../../packages/picker/src/providerKeys.ts
-import { readFile as readFile18 } from "node:fs/promises";
-async function providerKeysInUse(projectRoot, environment = process.env, pluginVariables = []) {
-  const uses = /* @__PURE__ */ new Map();
-  const add = (provider, who, required) => {
-    if (!isProviderId(provider)) return;
-    const use = uses.get(provider) ?? { users: /* @__PURE__ */ new Set(), required: false };
-    use.users.add(who);
-    use.required ||= required;
-    uses.set(provider, use);
-  };
-  const council = await readJson2(findConfigFile(projectRoot, "notched.council.json", environment)?.path);
-  if (record2(council)) {
-    for (const member of Array.isArray(council.members) ? council.members : []) if (record2(member)) add(member.provider, "Council", true);
-    const triage = council.triage;
-    if (record2(triage)) {
-      if (Array.isArray(triage.models)) {
-        for (const item of triage.models) if (record2(item)) add(item.provider, "Council's quick check", false);
-      }
-      for (const id of ["jev", "openrouter"]) if (record2(triage[id])) add(id, "Council's quick check", false);
-    }
-  }
-  const supervisor = await readJson2(findConfigFile(projectRoot, "notched.supervisor.json", environment)?.path);
-  if (record2(supervisor)) add(supervisor.provider, "Supervisor", true);
-  const sources = await describeProviderSettings(projectRoot, environment);
-  return [...uses].map(([provider, use]) => {
-    const info = PROVIDERS[provider];
-    const variable = info.keyRequired ? info.keyVariable : info.extraVariables[0] ?? info.keyVariable;
-    const source = sources[variable] !== "environment" && pluginVariables.includes(variable) ? "plugin" : sources[variable] ?? "missing";
-    return { provider, name: info.name, variable, users: [...use.users], optional: !use.required, source };
-  });
-}
-async function readJson2(path) {
-  if (!path) return void 0;
-  try {
-    return JSON.parse(await readFile18(path, "utf8"));
-  } catch {
-    return void 0;
-  }
-}
-function record2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/picker/src/needs.ts
-async function editionNeeds(entry, intensityId, projectRoot, environment = process.env, options = {}) {
-  const intensity = entry.intensities.find((item) => item.id === intensityId);
-  if (!intensity) return [`${entry.profileId}@${entry.version} has no strictness level '${intensityId}'.`];
-  const needs = [];
-  let usesModels = false;
-  for (const step of intensity.steps) {
-    if (step.role === "council") {
-      usesModels = true;
-      if (!findConfigFile(projectRoot, "notched.council.json", environment)) {
-        needs.push(step.mandatory ? "Council is required in this Profile, but there are no Council settings (notched.council.json); runs will fall back to checks only. `pnpm notched install --yes` creates them." : "Council is part of this Profile, but there are no Council settings (notched.council.json); it will be skipped. `pnpm notched install --yes` creates them.");
-      }
-    }
-    if (step.role === "supervisor" && step.settings?.review === "final") {
-      usesModels = true;
-      if (!findConfigFile(projectRoot, "notched.supervisor.json", environment)) {
-        needs.push(step.mandatory ? "Supervisor's final review is required in this Profile, but there are no Supervisor settings (notched.supervisor.json); runs will fall back to checks only. `pnpm notched install --yes` creates them." : "Supervisor's final review is part of this Profile, but there are no Supervisor settings; it will be skipped.");
-      }
-    }
-    if (step.mandatory && !["builder", "council", "supervisor", "gate"].includes(step.role)) {
-      needs.push(`Step '${step.id}' (${step.role}) is required, but the Claude Code hook cannot run that role yet; runs will fall back to checks only.`);
-    }
-  }
-  if (usesModels) {
-    for (const use of await providerKeysInUse(projectRoot, environment, options.pluginVariables)) {
-      if (use.source !== "missing" || use.optional) continue;
-      needs.push(`No ${use.name} ${use.variable.endsWith("_URL") ? "address" : "key"} (${use.variable}) was found, so ${use.users.join(" and ")} will not run until you add it (the plugin's settings, or ~/.notched/.env.local).`);
-    }
-  }
-  return needs;
-}
-
-// ../../packages/picker/src/autoModels.ts
-var AUTO_MODEL_PROVIDERS = [
-  { provider: "openrouter", model: "google/gemini-3.1-flash-lite" },
-  { provider: "anthropic", model: "claude-haiku-5-5" },
-  { provider: "openai", model: "gpt-6-luna" },
-  { provider: "google", model: "gemini-3.1-flash-lite" },
-  { provider: "hosted", model: "balanced" }
-];
-var HOSTED_KINDS2 = { strong: "strong", balanced: "balanced", fast: "fast" };
-var AUTO_JEV_MODEL = "jev-latest";
-var COUNCIL_BUDGETS = { maxTotalTokens: 16e3, maxCostUsd: 0.05, maxTimeMs: 45e3, maxOutputTokensPerCall: 1200 };
-var SUPERVISOR_BUDGETS = { maxTotalTokens: 12e3, maxCostUsd: 0.05, maxTimeMs: 3e4, maxOutputTokens: 2e3 };
-function autoCouncilSettings(choice, jev, template) {
-  const confidenceThreshold = typeof template?.triage?.confidenceThreshold === "number" ? template.triage.confidenceThreshold : 0.85;
-  const hosted = choice.provider === "hosted";
-  const triageModel = hosted ? HOSTED_KINDS2.fast : choice.model;
-  const triage = jev && choice.provider === "openrouter" ? { confidenceThreshold, jev: { model: AUTO_JEV_MODEL }, openrouter: { model: choice.model } } : { confidenceThreshold, models: [...jev ? [{ provider: "jev", model: AUTO_JEV_MODEL }] : [], { provider: choice.provider, model: triageModel }] };
-  return {
-    schemaVersion: "notched.council/2",
-    tier: "cheap",
-    budgets: record3(template?.budgets) ? template.budgets : COUNCIL_BUDGETS,
-    members: ["judge", "pragmatist", "visionary"].map((id) => ({ id, provider: choice.provider, model: hosted && id === "judge" ? HOSTED_KINDS2.strong : choice.model })),
-    triage
-  };
-}
-function autoSupervisorSettings(choice, template) {
-  return {
-    schemaVersion: "notched.supervisor/1",
-    provider: choice.provider,
-    model: choice.model,
-    ...choice.provider === "hosted" ? { kinds: { ...HOSTED_KINDS2 } } : {},
-    budgets: record3(template?.budgets) ? template.budgets : SUPERVISOR_BUDGETS,
-    maxDiffChars: typeof template?.maxDiffChars === "number" ? template.maxDiffChars : 3e4
-  };
-}
-function record3(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/picker/src/modelSource.ts
-import { mkdir as mkdir14, readFile as readFile19, rm as rm8, writeFile as writeFile13 } from "node:fs/promises";
-import { dirname as dirname9, join as join19 } from "node:path";
-var COUNCIL_FILE = "notched.council.json";
-var SUPERVISOR_FILE = "notched.supervisor.json";
-function modelSourceOf(council, supervisor) {
-  const providers = [...(council?.members ?? []).map((member) => member.provider), ...supervisor ? [supervisor.provider] : []];
-  if (providers.length === 0) return "none";
-  const hosted = providers.filter((provider) => provider === "hosted").length;
-  return hosted === 0 ? "own" : hosted === providers.length ? "hosted" : "mixed";
-}
-function modelSourceLabel(source, council, supervisor) {
-  const own = [...new Set([...(council?.members ?? []).map((member) => member.provider), ...supervisor ? [supervisor.provider] : []].filter((provider) => provider !== "hosted"))].map((provider) => isProviderId(provider) ? PROVIDERS[provider].name : provider);
-  if (source === "hosted") return "Notched Hosted";
-  if (source === "own") return `Your own keys${own.length ? ` (${own.join(", ")})` : ""}`;
-  if (source === "mixed") return `Mixed: Notched Hosted and your own keys${own.length ? ` (${own.join(", ")})` : ""}`;
-  return "Not set up";
-}
-function modelFixes(council, supervisor, env) {
-  const users = /* @__PURE__ */ new Map();
-  const use = (provider, who) => {
-    if (isProviderId(provider)) users.set(provider, (users.get(provider) ?? /* @__PURE__ */ new Set()).add(who));
-  };
-  for (const member of council?.members ?? []) use(member.provider, "Council");
-  if (supervisor) use(supervisor.provider, "Supervisor");
-  return [...users].filter(([provider]) => !providerReady(provider, env)).map(([provider, who]) => {
-    const info = PROVIDERS[provider];
-    const missing = [info.keyVariable, ...info.extraVariables].filter((name) => !env[name] && name !== "JEV_BASE_URL" && !(name === "NOTCHED_HOSTED_URL" && HOSTED_DEFAULT_URL) && (info.keyRequired || name !== info.keyVariable));
-    if (info.plan) return { provider, providerName: info.name, kind: "hosted", variables: missing, users: [...who], action: "Connect account" };
-    const kind = info.keyRequired && missing.includes(info.keyVariable) ? "key" : "address";
-    return { provider, providerName: info.name, kind, variables: missing, users: [...who], action: `Add ${info.name} ${kind}` };
-  });
-}
-var OWN_MODELS_BACKUP_FILE = "notched.models-own.json";
-var BACKUP_SCHEMA = "notched.models-own/1";
-var HOSTED_CHOICE = { provider: "hosted", model: "balanced" };
-async function planModelSource(target, options = {}) {
-  const environment = options.environment ?? process.env;
-  const home = notchedHome(environment);
-  const councilPath = join19(home, COUNCIL_FILE);
-  const supervisorPath = join19(home, SUPERVISOR_FILE);
-  const [councilNow, supervisorNow, backup] = await Promise.all([readJson3(councilPath), readJson3(supervisorPath), readBackup(home)]);
-  const env = await loadProviderEnvironment(options.projectRoot, environment);
-  const sourceNow = modelSourceOf(asSettings(councilNow), asSupervisor(supervisorNow));
-  const changes = [];
-  let council;
-  let supervisor;
-  let backupWrite;
-  if (target === "hosted") {
-    const jev = providerReady("jev", env);
-    council = autoCouncilSettings(HOSTED_CHOICE, jev, record4(councilNow) ? councilNow : void 0);
-    supervisor = autoSupervisorSettings(HOSTED_CHOICE, record4(supervisorNow) ? supervisorNow : void 0);
-    changes.push("Council: the judge on Notched Hosted's strong models, the pragmatist and visionary on balanced; the quick check on fast" + (jev ? ", after your Jev key." : "."));
-    changes.push("Supervisor: Notched Hosted, balanced (Profiles that ask for fast or strong get those).");
-    if (sourceNow === "own" || sourceNow === "mixed") {
-      backupWrite = { path: join19(home, OWN_MODELS_BACKUP_FILE), text: `${JSON.stringify({ schema: BACKUP_SCHEMA, council: councilNow, supervisor: supervisorNow, at: (/* @__PURE__ */ new Date()).toISOString() }, null, 2)}
-` };
-      changes.push(`Your current models are kept in ${backupWrite.path}, so switching back to your own keys restores them.`);
-    }
-  } else if (backup) {
-    council = backup.council;
-    supervisor = backup.supervisor;
-    changes.push(`Council and Supervisor go back to the models you used before Notched Hosted (from ${join19(home, OWN_MODELS_BACKUP_FILE)}).`);
-  } else {
-    const choice = AUTO_MODEL_PROVIDERS.find((item) => item.provider !== "hosted" && providerReady(item.provider, env)) ?? AUTO_MODEL_PROVIDERS[0];
-    const jev = providerReady("jev", env);
-    council = autoCouncilSettings(choice, jev, record4(councilNow) ? councilNow : void 0);
-    supervisor = autoSupervisorSettings(choice, record4(supervisorNow) ? supervisorNow : void 0);
-    changes.push(`Council and Supervisor: ${PROVIDERS[choice.provider].name}, ${choice.model}${jev ? `; the quick check first on Jev (${AUTO_JEV_MODEL})` : ""}.`);
-  }
-  changes.unshift(`Save ${councilPath} and ${supervisorPath}. Budgets stay as they are. Projects with their own settings files keep theirs.`);
-  changes.push("Notched no longer changes these models when your keys change; your choice stays until you change it.");
-  const fixes = modelFixes(asSettings(council), asSupervisor(supervisor), env);
-  return { target, councilPath, supervisorPath, council, supervisor, ...backupWrite ? { backup: backupWrite } : {}, changes, fixes };
-}
-async function applyModelSource(plan) {
-  await mkdir14(dirname9(plan.councilPath), { recursive: true });
-  if (plan.backup) await writeFile13(plan.backup.path, plan.backup.text, "utf8");
-  await writeFile13(plan.councilPath, `${JSON.stringify(plan.council, null, 2)}
-`, "utf8");
-  await writeFile13(plan.supervisorPath, `${JSON.stringify(plan.supervisor, null, 2)}
-`, "utf8");
-  await rm8(join19(dirname9(plan.councilPath), "notched.models-auto.json"), { force: true }).catch(() => void 0);
-  return [`Saved ${plan.councilPath}.`, `Saved ${plan.supervisorPath}.`, ...plan.backup ? [`Kept your previous models in ${plan.backup.path}.`] : []];
-}
-async function profileSectionsFor(target, options = {}) {
-  if (target === "hosted") {
-    return {
-      council: { members: [{ id: "judge", provider: "hosted", model: "strong" }, { id: "pragmatist", provider: "hosted", model: "balanced" }, { id: "visionary", provider: "hosted", model: "balanced" }], triage: { models: [{ provider: "hosted", model: "fast" }] } },
-      supervisor: { provider: "hosted", model: "balanced", kinds: { fast: "fast", balanced: "balanced", strong: "strong" } }
-    };
-  }
-  const environment = options.environment ?? process.env;
-  const backup = await readBackup(notchedHome(environment));
-  const backupCouncil = asSettings(backup?.council);
-  const backupSupervisor = asSupervisor(backup?.supervisor);
-  if (backup && modelSourceOf(backupCouncil, backupSupervisor) === "own") {
-    const triage = record4(backup.council.triage) && Array.isArray(backup.council.triage.models) ? { triage: { models: backup.council.triage.models } } : {};
-    const kinds = record4(backup.supervisor.kinds) ? { kinds: backup.supervisor.kinds } : {};
-    return { council: { members: backup.council.members, ...triage }, supervisor: { provider: backup.supervisor.provider, model: backup.supervisor.model, ...kinds } };
-  }
-  const env = await loadProviderEnvironment(options.projectRoot, environment);
-  const choice = AUTO_MODEL_PROVIDERS.find((item) => item.provider !== "hosted" && providerReady(item.provider, env)) ?? AUTO_MODEL_PROVIDERS[0];
-  return {
-    council: { members: ["judge", "pragmatist", "visionary"].map((id) => ({ id, provider: choice.provider, model: choice.model })), triage: { models: [{ provider: choice.provider, model: choice.model }] } },
-    supervisor: { provider: choice.provider, model: choice.model }
-  };
-}
-async function readBackup(home) {
-  const value = await readJson3(join19(home, OWN_MODELS_BACKUP_FILE));
-  return record4(value) && value.schema === BACKUP_SCHEMA && record4(value.council) && record4(value.supervisor) ? { council: value.council, supervisor: value.supervisor } : void 0;
-}
-function asSettings(value) {
-  return record4(value) && Array.isArray(value.members) ? value : void 0;
-}
-function asSupervisor(value) {
-  return record4(value) && typeof value.provider === "string" ? value : void 0;
-}
-async function readJson3(path) {
-  if (!path) return void 0;
-  try {
-    return JSON.parse((await readFile19(path, "utf8")).replace(/^﻿/, ""));
-  } catch {
-    return void 0;
-  }
-}
-function record4(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// ../../packages/picker/src/index.ts
-var execFileAsync = promisify2(execFile2);
-
-// ../../packages/supervisor/src/config.ts
-import { readFile as readFile20 } from "node:fs/promises";
-var SUPERVISOR_CONFIG_FILE = "notched.supervisor.json";
-var MODEL_KINDS2 = ["fast", "balanced", "strong"];
-var MODEL_ID3 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
-async function loadSupervisorConfig(projectRoot, options = {}) {
-  const found = findConfigFile(projectRoot, SUPERVISOR_CONFIG_FILE);
-  if (!found) throw Object.assign(new Error(`No ${SUPERVISOR_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
-  const value = JSON.parse(await readFile20(found.path, "utf8"));
-  const result2 = validateSupervisorConfig(value);
-  if (!result2.config) throw new Error("Supervisor configuration is invalid.");
-  const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
-  if (own?.supervisor === void 0) return result2.config;
-  const layered = applySupervisorProfileSettings(result2.config, own.supervisor);
-  if (!layered.config) throw new Error(`Invalid Supervisor settings in ${own.path}: ${layered.errors.join(" ")}`);
-  return layered.config;
-}
-function applySupervisorProfileSettings(base, section) {
-  if (!record5(section)) return { errors: ["supervisor must be an object."] };
-  const errors = [];
-  exactKeys2(section, ["provider", "model", "kinds"], "supervisor", errors);
-  if (section.provider !== void 0 && section.model === void 0) errors.push("supervisor.model is required when supervisor.provider is set.");
-  if (errors.length) return { errors };
-  const newProvider = section.provider !== void 0 && section.provider !== base.provider;
-  const kinds = section.kinds !== void 0 ? section.kinds : newProvider ? void 0 : base.kinds;
-  const { kinds: _dropped, ...rest } = base;
-  return validateSupervisorConfig({
-    ...rest,
-    provider: section.provider ?? base.provider,
-    model: section.model ?? base.model,
-    ...kinds !== void 0 ? { kinds } : {}
-  });
-}
-function validateSupervisorConfig(value) {
-  const errors = [];
-  if (!record5(value)) return { errors: ["config must be an object"] };
-  exactKeys2(value, ["schemaVersion", "provider", "model", "kinds", "budgets", "maxDiffChars"], "config", errors);
-  if (value.kinds !== void 0) {
-    if (!record5(value.kinds)) errors.push("kinds must be an object of fast, balanced, and strong model IDs.");
-    else {
-      exactKeys2(value.kinds, [...MODEL_KINDS2], "kinds", errors);
-      for (const [kind, model] of Object.entries(value.kinds)) if (typeof model !== "string" || !MODEL_ID3.test(model)) errors.push(`kinds.${kind} must be a provider model ID.`);
-    }
-  }
-  if (value.schemaVersion !== "notched.supervisor/1") errors.push("schemaVersion must be 'notched.supervisor/1'.");
-  if (!isProviderId(value.provider)) errors.push(`provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
-  else if (!PROVIDERS[value.provider].structured) errors.push(`provider '${value.provider}' answers yes/no only and cannot return Supervisor's findings; choose a provider that returns JSON.`);
-  if (typeof value.model !== "string" || !value.model.trim() || !MODEL_ID3.test(value.model)) errors.push("model must be a non-empty provider model ID.");
-  else if (value.provider === "hosted" && !isHostedKind(value.model)) errors.push("model must be fast, balanced or strong on Notched Hosted, which picks the model itself.");
-  if (value.provider === "hosted" && record5(value.kinds) && Object.values(value.kinds).some((model) => !isHostedKind(model))) errors.push("kinds must name fast, balanced or strong on Notched Hosted.");
-  if (!record5(value.budgets)) errors.push("budgets must be an object.");
-  const budgets = record5(value.budgets) ? value.budgets : {};
-  exactKeys2(budgets, ["maxTotalTokens", "maxCostUsd", "maxTimeMs", "maxOutputTokens"], "budgets", errors);
-  integerRange2(budgets.maxTotalTokens, 1, 1e5, "budgets.maxTotalTokens", errors);
-  numberRange2(budgets.maxCostUsd, 1e-6, 100, "budgets.maxCostUsd", errors);
-  integerRange2(budgets.maxTimeMs, 1e3, 12e4, "budgets.maxTimeMs", errors);
-  integerRange2(budgets.maxOutputTokens, 32, 16384, "budgets.maxOutputTokens", errors);
-  integerRange2(value.maxDiffChars, 1e3, 2e5, "maxDiffChars", errors);
-  if (errors.length) return { errors };
-  return { config: {
-    schemaVersion: "notched.supervisor/1",
-    provider: value.provider,
-    model: value.model,
-    ...record5(value.kinds) && Object.keys(value.kinds).length > 0 ? { kinds: { ...value.kinds } } : {},
-    budgets,
-    maxDiffChars: value.maxDiffChars
-  }, errors };
-}
-function exactKeys2(object, allowed, path, errors) {
-  for (const key2 of Object.keys(object)) if (!allowed.includes(key2)) errors.push(`${path}.${key2} is not permitted.`);
-}
-function record5(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function integerRange2(value, min, max, field, errors) {
-  if (!Number.isSafeInteger(value) || value < min || value > max) errors.push(`${field} must be an integer from ${min} to ${max}.`);
-}
-function numberRange2(value, min, max, field, errors) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) errors.push(`${field} must be a number from ${min} to ${max}.`);
-}
-
-// src/modelSettings.ts
-var MAX_VALUE_LENGTH = 4096;
-var MAX_FILE_BYTES = 256 * 1024;
-var modelSettingsRoutes = async (url, method, request, response, helpers) => {
-  if (url.pathname === "/api/settings/models" && method === "GET") {
-    helpers.sendJson(response, 200, await readModelSettings(helpers.projectRoot, helpers.notchedRoot));
-    return true;
-  }
-  if (url.pathname === "/api/settings/model-source/preview" && method === "POST") {
-    const target = asRecord(await helpers.readJsonBody(request))["target"];
-    if (target !== "own" && target !== "hosted") helpers.fail(400, "target must be own or hosted.");
-    refuseProjectFile(helpers, COUNCIL_CONFIG_FILE);
-    const plan = await planModelSource(target, { projectRoot: helpers.projectRoot });
-    const token = helpers.previews.remember("model-source", plan);
-    helpers.sendJson(response, 200, { token, changes: [...plan.changes, ...plan.fixes.map(fixSentence)], fixes: plan.fixes });
-    return true;
-  }
-  if (url.pathname === "/api/settings/model-source/apply" && method === "POST") {
-    const plan = takePlan(helpers, "model-source", await helpers.readJsonBody(request));
-    const done = await applyModelSource(plan);
-    helpers.sendJson(response, 200, { done, settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
-    return true;
-  }
-  if (url.pathname === "/api/hosted/allowance" && method === "GET") {
-    helpers.sendJson(response, 200, await readHostedAllowance(helpers.projectRoot));
-    return true;
-  }
-  if (url.pathname === "/api/profile-settings/source/preview" && method === "POST") {
-    const body = asRecord(await helpers.readJsonBody(request));
-    const profileId = typeof body["profileId"] === "string" ? body["profileId"] : "";
-    const path = profileSettingsPath(profileId);
-    if (!path) helpers.fail(400, "Unknown Profile id.");
-    const target = body["target"];
-    if (target !== "own" && target !== "hosted" && target !== "default") helpers.fail(400, "target must be own, hosted or default.");
-    const name = typeof body["profileName"] === "string" && body["profileName"].trim() ? body["profileName"].trim().slice(0, 120) : profileId;
-    const machine = await readModelSettings(helpers.projectRoot, helpers.notchedRoot);
-    const sameAsMachine = target === "default" || target === "own" && machine.modelSource.source === "own";
-    let text4 = null;
-    const changes = [];
-    if (!sameAsMachine) {
-      if (!machine.council.settings || !machine.supervisor.settings) helpers.fail(409, "Council and Supervisor have no settings on this machine to start from. Set them up in Settings first.");
-      const sections = await profileSectionsFor(target, { projectRoot: helpers.projectRoot });
-      const council = applyCouncilProfileSettings(machine.council.settings, sections.council);
-      const supervisor = applySupervisorProfileSettings(machine.supervisor.settings, sections.supervisor);
-      if (!council.settings || !supervisor.config) helpers.fail(400, `These models aren't valid: ${[...council.errors, ...supervisor.errors].join(" ")}`);
-      text4 = `${JSON.stringify({ schemaVersion: PROFILE_SETTINGS_SCHEMA, council: sections.council, supervisor: sections.supervisor }, null, 2)}
-`;
-      changes.push(`Save ${name}'s own models in ${path}. Budgets stay the machine's.`);
-      changes.push(...council.settings.members.map((member) => `Council ${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`));
-      changes.push(`Supervisor: ${PROVIDERS[supervisor.config.provider].name}, ${supervisor.config.model}`);
-      const env = await loadProviderEnvironment(helpers.projectRoot);
-      changes.push(...modelFixes(council.settings, supervisor.config, env).map(fixSentence));
-    } else changes.push(`Remove ${path}: ${name} uses the models every Profile uses (${machine.modelSource.label}).`);
-    if (machine.council.source === "project" || machine.supervisor.source === "project") changes.push("This project has its own settings file, which still decides in this project.");
-    const token = helpers.previews.remember("profile-settings", { path, text: text4 });
-    helpers.sendJson(response, 200, { token, changes });
-    return true;
-  }
-  if (url.pathname === "/api/settings/keys/preview" && method === "POST") {
-    const body = asRecord(await helpers.readJsonBody(request));
-    const name = body["name"];
-    if (typeof name !== "string" || !PROVIDER_SETTINGS.includes(name)) helpers.fail(400, "Unknown setting name.");
-    const settingName = name;
-    const remove = body["remove"] === true;
-    let value = null;
-    if (!remove) {
-      const raw = body["value"];
-      if (typeof raw !== "string" || !raw.trim()) helpers.fail(400, "Enter a value.");
-      value = raw.trim();
-      if (value.length > MAX_VALUE_LENGTH || /[\r\n\0]/.test(value)) helpers.fail(400, "That value is too long or has a line break.");
-    }
-    const home = notchedHome();
-    const token = helpers.previews.remember("settings-key", { name: settingName, value });
-    const [sources, pluginState] = await Promise.all([describeProviderSettings(helpers.projectRoot), readPluginState()]);
-    const changes = [
-      remove ? `Remove ${settingName} from ${join20(home, ".env.local")}. Other lines are kept.` : `Save ${settingName} in ${join20(home, ".env.local")}. Other lines are kept; the value is never shown again.`,
-      ...sources[settingName] === "project" ? [`This project's own .env.local also sets ${settingName}, and it wins in this project.`] : [],
-      ...sources[settingName] === "environment" ? [`${settingName} is also set in the environment, which wins everywhere.`] : [],
-      ...sourceWithPlugin(sources[settingName], settingName, pluginState) === "plugin" ? [`The Notched plugin's settings in Claude Code also hold ${settingName}, and Claude Code sessions use that one. Change it there: /plugin, then Notched, then Configure options.`] : []
-    ];
-    helpers.sendJson(response, 200, { token, changes });
-    return true;
-  }
-  if (url.pathname === "/api/settings/keys/apply" && method === "POST") {
-    const plan = takePlan(helpers, "settings-key", await helpers.readJsonBody(request));
-    await writeEnvSetting(join20(notchedHome(), ".env.local"), plan.name, plan.value);
-    helpers.sendJson(response, 200, { done: [plan.value === null ? `Removed ${plan.name}.` : `Saved ${plan.name}.`], settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
-    return true;
-  }
-  if (url.pathname === "/api/settings/council/preview" && method === "POST") {
-    const body = asRecord(await helpers.readJsonBody(request));
-    refuseProjectFile(helpers, COUNCIL_CONFIG_FILE);
-    const parsed = validateCouncilSettings(body["settings"]);
-    if (!parsed.settings) helpers.fail(400, `These Council settings aren't valid: ${parsed.errors.join(" ")}`);
-    const settings = parsed.settings;
-    const text4 = councilSettingsFileText(settings);
-    const runtime = validateCouncilConfig(JSON.parse(text4));
-    if (!runtime.config) helpers.fail(409, `Council can't use these settings yet: ${runtime.errors.join(" ")}`);
-    const path = join20(notchedHome(), COUNCIL_CONFIG_FILE);
-    const token = helpers.previews.remember("settings-council", { path, text: text4 });
-    helpers.sendJson(response, 200, {
-      token,
-      changes: [
-        `Save Council settings in ${path}.`,
-        ...settings.members.map((member) => `${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`),
-        ...settings.triage ? [`Quick check first: ${settings.triage.models.map((item) => `${PROVIDERS[item.provider].name} (${item.model})`).join(", then ")}`] : ["No quick check first: every prompt is planned."],
-        `Budget per prompt: ${settings.budgets.maxTotalTokens} tokens, $${settings.budgets.maxCostUsd}, ${Math.round(settings.budgets.maxTimeMs / 1e3)} s.`
-      ]
-    });
-    return true;
-  }
-  if (url.pathname === "/api/settings/supervisor/preview" && method === "POST") {
-    const body = asRecord(await helpers.readJsonBody(request));
-    refuseProjectFile(helpers, SUPERVISOR_CONFIG_FILE);
-    const parsed = validateSupervisorConfig(body["settings"]);
-    if (!parsed.config) helpers.fail(400, `These Supervisor settings aren't valid: ${parsed.errors.join(" ")}`);
-    const config = parsed.config;
-    const path = join20(notchedHome(), SUPERVISOR_CONFIG_FILE);
-    const token = helpers.previews.remember("settings-supervisor", { path, text: `${JSON.stringify(config, null, 2)}
-` });
-    helpers.sendJson(response, 200, {
-      token,
-      changes: [
-        `Save Supervisor settings in ${path}.`,
-        `Final review (Strict): ${PROVIDERS[config.provider].name}, ${config.model}.`,
-        `Profiles that ask for a model kind: ${["fast", "balanced", "strong"].map((kind) => `${kind} ${config.kinds?.[kind] ?? `${config.model} (the model above)`}`).join(", ")}.`,
-        `Budget per review: ${config.budgets.maxTotalTokens} tokens, $${config.budgets.maxCostUsd}, ${Math.round(config.budgets.maxTimeMs / 1e3)} s.`
-      ]
-    });
-    return true;
-  }
-  if (url.pathname === "/api/profile-settings" && method === "GET") {
-    const profileId = url.searchParams.get("profileId") ?? "";
-    if (!profileSettingsPath(profileId)) helpers.fail(400, "Unknown Profile id.");
-    helpers.sendJson(response, 200, await readProfileModels(helpers.projectRoot, helpers.notchedRoot, profileId));
-    return true;
-  }
-  if (url.pathname === "/api/profile-settings/preview" && method === "POST") {
-    const body = asRecord(await helpers.readJsonBody(request));
-    const profileId = typeof body["profileId"] === "string" ? body["profileId"] : "";
-    const path = profileSettingsPath(profileId);
-    if (!path) helpers.fail(400, "Unknown Profile id.");
-    const name = typeof body["profileName"] === "string" && body["profileName"].trim() ? body["profileName"].trim().slice(0, 120) : profileId;
-    const machine = await readModelSettings(helpers.projectRoot, helpers.notchedRoot);
-    const council = body["council"] ?? null;
-    const supervisor = body["supervisor"] ?? null;
-    const changes = [];
-    if (council !== null) {
-      if (!machine.council.settings) helpers.fail(409, "Council has no settings on this machine to start from. Set them up in Settings first.");
-      const layered = applyCouncilProfileSettings(machine.council.settings, council);
-      if (!layered.settings) helpers.fail(400, `These Council models aren't valid: ${layered.errors.join(" ")}`);
-      changes.push(...layered.settings.members.map((member) => `Council ${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`));
-      if (machine.council.source === "project") changes.push(`This project has its own ${COUNCIL_CONFIG_FILE}, which still decides in this project.`);
-      if (machine.council.isDefault) changes.push("Council has no settings saved on this machine yet; this Profile's models apply once Council is set up in Settings.");
-    } else changes.push("Council: the same models as every Profile.");
-    if (supervisor !== null) {
-      if (!machine.supervisor.settings) helpers.fail(409, "Supervisor has no settings on this machine to start from. Set them up in Settings first.");
-      const layered = applySupervisorProfileSettings(machine.supervisor.settings, supervisor);
-      if (!layered.config) helpers.fail(400, `These Supervisor models aren't valid: ${layered.errors.join(" ")}`);
-      const config = layered.config;
-      changes.push(`Supervisor: ${PROVIDERS[config.provider].name}, ${config.model}`);
-      if (machine.supervisor.source === "project") changes.push(`This project has its own ${SUPERVISOR_CONFIG_FILE}, which still decides in this project.`);
-      if (machine.supervisor.isDefault) changes.push("Supervisor has no settings saved on this machine yet; this Profile's models apply once Supervisor is set up in Settings.");
-    } else changes.push("Supervisor: the same model as every Profile.");
-    const text4 = council === null && supervisor === null ? null : `${JSON.stringify({ schemaVersion: PROFILE_SETTINGS_SCHEMA, ...council !== null ? { council } : {}, ...supervisor !== null ? { supervisor } : {} }, null, 2)}
-`;
-    changes.unshift(text4 === null ? `Remove ${path}: ${name} uses the models every Profile uses.` : `Save ${name}'s own models in ${path}. Budgets stay the machine's.`);
-    const token = helpers.previews.remember("profile-settings", { path, text: text4 });
-    helpers.sendJson(response, 200, { token, changes });
-    return true;
-  }
-  if (url.pathname === "/api/profile-settings/apply" && method === "POST") {
-    const plan = takePlan(helpers, "profile-settings", await helpers.readJsonBody(request));
-    if (plan.text === null) await rm9(plan.path, { force: true });
-    else await writeFileAtomic(plan.path, plan.text);
-    helpers.sendJson(response, 200, { done: [plan.text === null ? `Removed ${plan.path}.` : `Saved ${plan.path}.`] });
-    return true;
-  }
-  for (const kind of ["council", "supervisor"]) {
-    if (url.pathname === `/api/settings/${kind}/apply` && method === "POST") {
-      const plan = takePlan(helpers, `settings-${kind}`, await helpers.readJsonBody(request));
-      await writeFileAtomic(plan.path, plan.text);
-      helpers.sendJson(response, 200, { done: [`Saved ${plan.path}.`], settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
-      return true;
-    }
-  }
-  return false;
-};
-async function readModelSettings(projectRoot, notchedRoot) {
-  const home = notchedHome();
-  const [sources, pluginState, env] = await Promise.all([describeProviderSettings(projectRoot), readPluginState(), usableEnvironment(projectRoot)]);
-  const where = (source2) => source2 === "environment" ? "set in the environment" : source2 === "plugin" ? "in the Notched plugin's settings in Claude Code (/plugin, then Notched, then Configure options)" : source2 === "project" ? "in this project's .env.local" : source2 === "machine" ? `in ${join20(home, ".env.local")}` : "not set";
-  const source = (name) => sourceWithPlugin(sources[name], name, pluginState);
-  const council = await readEditable(projectRoot, notchedRoot, COUNCIL_CONFIG_FILE, (value) => {
-    const parsed = validateCouncilSettings(value);
-    return parsed.settings ? { value: parsed.settings } : { problem: parsed.errors.join(" ") };
-  });
-  const supervisor = await readEditable(projectRoot, notchedRoot, SUPERVISOR_CONFIG_FILE, (value) => {
-    const parsed = validateSupervisorConfig(value);
-    return parsed.config ? { value: parsed.config } : { problem: parsed.errors.join(" ") };
-  });
-  return {
-    notchedHome: home,
-    providers: PROVIDER_IDS.map((id) => {
-      const info = PROVIDERS[id];
-      const names = [info.keyVariable, ...info.extraVariables];
-      return {
-        id,
-        name: info.name,
-        note: info.note,
-        structured: info.structured,
-        reportsCost: info.reportsCost,
-        keyRequired: info.keyRequired,
-        // Keys and the Notched token are secrets: typed into a password field and never shown again.
-        variables: names.map((name) => ({ name, secret: /_(KEY|TOKEN)$/.test(name), source: source(name), where: where(source(name)) }))
-      };
-    }),
-    councilRuntimeProviders: COUNCIL_RUNTIME_PROVIDERS,
-    council,
-    supervisor,
-    modelSource: sourceView(council.settings, supervisor.settings, env),
-    hosted: { connected: providerReady("hosted", env), missing: [PROVIDERS.hosted.keyVariable, ...PROVIDERS.hosted.extraVariables].filter((name) => !env[name]) }
-  };
-}
-function sourceView(council, supervisor, env) {
-  const source = modelSourceOf(council, supervisor);
-  return { source, label: modelSourceLabel(source, council, supervisor), fixes: modelFixes(council, supervisor, env) };
-}
-async function usableEnvironment(projectRoot) {
-  const [env, pluginState] = await Promise.all([loadProviderEnvironment(projectRoot), readPluginState()]);
-  for (const name of pluginState?.pluginSettings ?? []) env[name] ??= "held by the plugin";
-  return env;
-}
-async function readHostedAllowance(projectRoot) {
-  const env = await loadProviderEnvironment(projectRoot);
-  if (!providerReady("hosted", env)) return { state: "not-connected" };
-  try {
-    const allowance = await createProvider("hosted", { projectRoot, getEnvironment: async () => env }).allowance();
-    return { state: "ok", ...allowance };
-  } catch (error) {
-    if (error instanceof HostedError) return { state: "refused", code: error.code, message: error.message, ...error.periodEndsAt ? { periodEndsAt: error.periodEndsAt } : {} };
-    return { state: "unreachable", message: "Notched Hosted could not be reached." };
-  }
-}
-function fixSentence(fix) {
-  return fix.kind === "hosted" ? `${fix.users.join(" and ")} will not run until a Notched account is connected (${fix.variables.join(" and ")}): sign in on the Account screen.` : `${fix.users.join(" and ")} will not run until ${fix.variables.join(" and ")} is added: ${fix.action} in Settings.`;
-}
-async function readProfileModels(projectRoot, notchedRoot, profileId) {
-  const machine = await readModelSettings(projectRoot, notchedRoot);
-  let own = null;
-  let problem = null;
-  try {
-    const read = await readProfileSettings(profileId);
-    if (read) own = { ...read.council !== void 0 ? { council: read.council } : {}, ...read.supervisor !== void 0 ? { supervisor: read.supervisor } : {} };
-  } catch (error) {
-    problem = error instanceof Error ? error.message : String(error);
-  }
-  const layer = (config, section, apply) => {
-    if (config.source === "project" || section === void 0 || !config.settings) return { source: config.source, machine: config.settings, effective: config.settings, own: false };
-    const layered = apply(config.settings, section);
-    if (!layered.value) problem ??= layered.errors.join(" ");
-    return { source: config.source, machine: config.settings, effective: layered.value ?? config.settings, own: layered.value !== void 0 };
-  };
-  const council = layer(machine.council, own?.council, (base, section) => {
-    const result2 = applyCouncilProfileSettings(base, section);
-    return { ...result2.settings ? { value: result2.settings } : {}, errors: result2.errors };
-  });
-  const supervisor = layer(machine.supervisor, own?.supervisor, (base, section) => {
-    const result2 = applySupervisorProfileSettings(base, section);
-    return { ...result2.config ? { value: result2.config } : {}, errors: result2.errors };
-  });
-  const env = await usableEnvironment(projectRoot);
-  return {
-    profileId,
-    path: profileSettingsPath(profileId),
-    own,
-    problem,
-    providers: machine.providers.map(({ id, name, structured }) => ({ id, name, structured })),
-    councilRuntimeProviders: machine.councilRuntimeProviders,
-    council,
-    supervisor,
-    modelSource: { ...sourceView(council.effective, supervisor.effective, env), machine: machine.modelSource, own: council.own || supervisor.own }
-  };
-}
-async function readProfileSources(projectRoot, notchedRoot, profileIds) {
-  const machine = await readModelSettings(projectRoot, notchedRoot);
-  const profiles = {};
-  for (const profileId of new Set(profileIds)) {
-    if (!profileSettingsPath(profileId)) continue;
-    const read = await readProfileSettings(profileId).catch(() => void 0);
-    if (!read || read.council === void 0 && read.supervisor === void 0) continue;
-    const council = machine.council.source !== "project" && read.council !== void 0 && machine.council.settings ? applyCouncilProfileSettings(machine.council.settings, read.council).settings ?? machine.council.settings : machine.council.settings;
-    const supervisor = machine.supervisor.source !== "project" && read.supervisor !== void 0 && machine.supervisor.settings ? applySupervisorProfileSettings(machine.supervisor.settings, read.supervisor).config ?? machine.supervisor.settings : machine.supervisor.settings;
-    profiles[profileId] = modelSourceOf(council, supervisor);
-  }
-  return { machine: machine.modelSource, profiles };
-}
-async function readEditable(projectRoot, notchedRoot, file, parse) {
-  const found = findConfigFile(projectRoot, file);
-  const path = found?.path ?? join20(notchedRoot, file);
-  let parsedValue;
-  try {
-    const text4 = await readFile21(path, "utf8");
-    if (text4.length > MAX_FILE_BYTES) throw new Error("too large");
-    parsedValue = JSON.parse(text4.replace(/^﻿/, ""));
-  } catch {
-    return { source: found ? found.source : "none", path: found?.path ?? null, settings: null, isDefault: !found, problem: found ? "The settings file could not be read." : null };
-  }
-  const parsed = parse(parsedValue);
-  return { source: found ? found.source : "none", path: found?.path ?? null, settings: parsed.value ?? null, isDefault: !found, problem: parsed.problem ?? null };
-}
-function takePlan(helpers, kind, body) {
-  const record6 = asRecord(body);
-  if (record6["confirm"] !== true) helpers.fail(400, "Saving needs an explicit confirm after the preview.");
-  const token = record6["token"];
-  if (typeof token !== "string" || !token) helpers.fail(400, "The preview token is required.");
-  const plan = helpers.previews.take(kind, token);
-  if (!plan) helpers.fail(400, "Unknown, expired, or already used preview. Preview again.");
-  return plan;
-}
-function refuseProjectFile(helpers, file) {
-  const found = findConfigFile(helpers.projectRoot, file);
-  if (found?.source === "project") helpers.fail(409, `This project has its own ${file}, which decides here. Edit that file in the project instead.`);
-}
-async function writeEnvSetting(path, name, value) {
-  let lines = [];
-  try {
-    const text4 = await readFile21(path, "utf8");
-    if (text4.length > MAX_FILE_BYTES) throw new Error(`${path} is too large to edit safely.`);
-    lines = text4.split(/\r?\n/);
-    if (lines.at(-1) === "") lines.pop();
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-  }
-  const matches = (line) => new RegExp(`^\\s*${name}\\s*=`).test(line);
-  const kept = lines.filter((line) => !matches(line));
-  if (value !== null) kept.push(`${name}=${quoteEnv(value)}`);
-  await writeFileAtomic(path, kept.length ? `${kept.join("\n")}
-` : "", 384);
-}
-function quoteEnv(value) {
-  if (!/[\s#'"]/.test(value)) return value;
-  return value.includes('"') ? `'${value}'` : `"${value}"`;
-}
-async function writeFileAtomic(path, text4, mode = 420) {
-  await mkdir15(join20(path, ".."), { recursive: true });
-  const temporary = `${path}.${process.pid}.${randomUUID5()}.tmp`;
-  try {
-    await writeFile14(temporary, text4, { encoding: "utf8", flag: "wx", mode });
-    await chmod(temporary, mode).catch(() => void 0);
-    await rename7(temporary, path);
-  } finally {
-    await rm9(temporary, { force: true }).catch(() => void 0);
-  }
-}
-function asRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
-}
-function capitalize(text4) {
-  return text4.charAt(0).toUpperCase() + text4.slice(1);
-}
-
-// src/hostedAccount.ts
-var SIGN_IN_TTL_MS = 10 * 6e4;
-var MAX_PENDING = 20;
-var CALLBACK_PATH = "/hosted/callback";
-var pending = /* @__PURE__ */ new Map();
-var hostedAccountRoutes = async (url, method, request, response, helpers) => {
-  if (url.pathname === "/api/hosted/account" && method === "GET") {
-    helpers.sendJson(response, 200, await readHostedAccount(helpers.projectRoot));
-    return true;
-  }
-  if (url.pathname === "/api/hosted/signin" && method === "POST") {
-    const env = await loadProviderEnvironment(helpers.projectRoot);
-    let baseUrl;
-    try {
-      baseUrl = hostedBaseUrl(env);
-    } catch (error) {
-      helpers.fail(400, error instanceof Error ? error.message : String(error));
-    }
-    const port = Number(url.port);
-    if (!Number.isInteger(port) || port <= 0) helpers.fail(503, "The local server is still starting.");
-    const now = Date.now();
-    for (const [key2, item] of pending) if (item.expiresAt < now) pending.delete(key2);
-    while (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
-    const state = randomBytes(24).toString("base64url");
-    const verifier = randomBytes(32).toString("base64url");
-    const redirectUri = `http://127.0.0.1:${port}${CALLBACK_PATH}`;
-    pending.set(state, { verifier, redirectUri, baseUrl, expiresAt: now + SIGN_IN_TTL_MS });
-    const challenge = createHash6("sha256").update(verifier).digest("base64url");
-    const signInUrl = hostedConnectUrl(baseUrl, { redirectUri, state, codeChallenge: challenge, device: hostname() || "this computer" });
-    const opened = await openInBrowser(signInUrl);
-    helpers.sendJson(response, 200, { url: signInUrl, opened });
-    return true;
-  }
-  if (url.pathname === "/api/hosted/signout/preview" && method === "POST") {
-    const source = await tokenSource(helpers.projectRoot);
-    if (source === "missing") helpers.fail(409, "No Notched account is connected on this computer.");
-    if (source !== "machine") helpers.fail(409, elsewhere(source));
-    const path = join21(notchedHome(), ".env.local");
-    const token = helpers.previews.remember("hosted-signout", { path });
-    helpers.sendJson(response, 200, { token, changes: [
-      "Revoke this computer's Notched token on Notched Hosted, so it can no longer be used anywhere.",
-      `Remove NOTCHED_HOSTED_TOKEN from ${path}.`,
-      "Council and Supervisor on Notched Hosted stop working here until you sign in again; your own keys are not touched."
-    ] });
-    return true;
-  }
-  if (url.pathname === "/api/hosted/signout/apply" && method === "POST") {
-    const body = await helpers.readJsonBody(request);
-    if (body?.["confirm"] !== true || typeof body["token"] !== "string") helpers.fail(400, "Signing out needs an explicit confirm after the preview.");
-    const plan = helpers.previews.take("hosted-signout", body["token"]);
-    if (!plan) helpers.fail(400, "Unknown, expired, or already used preview. Preview again.");
-    const done = [];
-    try {
-      await createProvider("hosted", { projectRoot: helpers.projectRoot }).revokeToken();
-      done.push("Revoked the token on Notched Hosted.");
-    } catch {
-      done.push("Notched Hosted could not be reached, so the token was not revoked there; revoke it on notched.dev (Account, Tokens).");
-    }
-    await writeEnvSetting(plan.path, "NOTCHED_HOSTED_TOKEN", null);
-    done.push("Removed the token from this computer.");
-    helpers.sendJson(response, 200, { done, account: await readHostedAccount(helpers.projectRoot) });
-    return true;
-  }
-  return false;
-};
-var lastSignIn = null;
-async function hostedCallback(url) {
-  const result2 = await finishSignIn(url);
-  if (result2.outcome !== "expired") lastSignIn = { ...result2, at: Date.now() };
-  return result2;
-}
-async function finishSignIn(url) {
-  const state = url.searchParams.get("state") ?? "";
-  const item = pending.get(state);
-  if (!item || item.expiresAt < Date.now()) return { outcome: "expired" };
-  pending.delete(state);
-  if (url.searchParams.get("error")) return { outcome: "cancelled" };
-  const code = url.searchParams.get("code");
-  if (!code) return { outcome: "failed" };
-  try {
-    const { token } = await exchangeHostedConnectCode(item.baseUrl, { code, codeVerifier: item.verifier, redirectUri: item.redirectUri });
-    await writeEnvSetting(join21(notchedHome(), ".env.local"), "NOTCHED_HOSTED_TOKEN", token);
-    return { outcome: "connected" };
-  } catch (error) {
-    return { outcome: "failed", ...error instanceof HostedError ? { code: error.code } : {} };
-  }
-}
-var CALLBACK_TEXT = {
-  connected: ["Signed in", "This computer is connected to your Notched account. Notched is open again; you can close this tab."],
-  cancelled: ["Sign-in cancelled", "Nothing changed. You can close this tab."],
-  expired: ["This sign-in has expired", "It took too long or was already used. Start again in Notched, Account."],
-  failed: ["Sign-in did not finish", "Notched Hosted did not accept the code. Start again in Notched, Account."]
-};
-function callbackPage(outcome) {
-  const [title, text4] = CALLBACK_TEXT[outcome];
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} \xB7 Notched</title><link rel="stylesheet" href="/styles.css"></head><body><main class="callback-page"><h1>${title}</h1><p>${text4}</p></main></body></html>`;
-}
-async function readHostedAccount(projectRoot) {
-  const env = await loadProviderEnvironment(projectRoot);
-  let address;
-  try {
-    address = hostedBaseUrl(env);
-  } catch {
-    address = env.NOTCHED_HOSTED_URL ?? "";
-  }
-  const manageUrl = manageAddress(address);
-  const source = await tokenSource(projectRoot);
-  if (source === "missing") return { state: "not-connected", address, manageUrl, lastSignIn };
-  if (source === "plugin") return { state: "unreachable", message: "The Notched plugin in Claude Code holds this computer's token, so Desktop cannot use it to show the account. Claude Code sessions use it.", tokenSource: source, address, manageUrl };
-  try {
-    const account = await createProvider("hosted", { projectRoot, getEnvironment: async () => env }).account();
-    return { state: "ok", ...account, tokenSource: source, address, manageUrl };
-  } catch (error) {
-    if (error instanceof HostedError) return { state: "refused", code: error.code, message: error.message, tokenSource: source, address, manageUrl };
-    return { state: "unreachable", message: "Notched Hosted could not be reached.", tokenSource: source, address, manageUrl };
-  }
-}
-async function tokenSource(projectRoot) {
-  const sources = await describeProviderSettings(projectRoot);
-  return sourceWithPlugin(sources.NOTCHED_HOSTED_TOKEN, "NOTCHED_HOSTED_TOKEN", await readPluginState());
-}
-function elsewhere(source) {
-  if (source === "project") return "This project's own .env.local holds the Notched token; remove NOTCHED_HOSTED_TOKEN there.";
-  if (source === "environment") return "The Notched token is set in the environment; unset NOTCHED_HOSTED_TOKEN where it is set.";
-  return "The Notched plugin holds the token; change it in Claude Code: /plugin, then Notched, then Configure options.";
-}
-function manageAddress(address) {
-  try {
-    if (!address || address === HOSTED_DEFAULT_URL) return "https://notched.dev/account";
-    return new URL("/account", new URL(address).origin).toString();
-  } catch {
-    return "https://notched.dev/account";
-  }
-}
-var opener = defaultOpener;
-function openInBrowser(url) {
-  return opener(url);
-}
-function defaultOpener(url) {
-  return new Promise((resolve13) => {
-    const [command, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
-    try {
-      const child = spawn2(command, args, { detached: true, stdio: "ignore", windowsHide: true });
-      child.once("error", () => resolve13(false));
-      child.once("spawn", () => {
-        child.unref();
-        resolve13(true);
-      });
-    } catch {
-      resolve13(false);
-    }
-  });
-}
-
-// src/server.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
-import { lstat as lstat5, readFile as readFile34 } from "node:fs/promises";
-import { dirname as dirname11, extname, join as join35, normalize as normalize2, resolve as resolve12, sep as sep4 } from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
-
-// src/projectProfile.ts
-import { realpath } from "node:fs/promises";
-import { join as join23 } from "node:path";
-
-// src/library.ts
-import { existsSync as existsSync4 } from "node:fs";
-import { dirname as dirname10, join as join22 } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
-var HERE = dirname10(fileURLToPath3(import.meta.url));
-function builtInLibraryDir2() {
-  const candidates = [
-    join22(HERE, "..", "library"),
-    join22(HERE, "..", "..", "..", "packages", "profiles", "library")
-  ];
-  return candidates.find((path) => existsSync4(path));
-}
-function listedLibrary() {
-  const builtInDir = builtInLibraryDir2();
-  return builtInDir ? listLibrary({ builtInDir }) : listLibrary();
-}
-function editionForSelection(selection, entries) {
-  const entry = entries.find((item) => item.profileId === selection.profileId && item.version === selection.version);
-  const edition = entry?.intensities.find((intensity) => intensity.id === selection.intensityId);
-  if (!entry || !edition) {
-    return {
-      profileId: selection.profileId,
-      version: selection.version,
-      intensityId: selection.intensityId,
-      editionId: `${selection.profileId}@${selection.version}/${selection.intensityId}`,
-      editionName: `${selection.profileId} ${selection.version} \xB7 ${selection.intensityId}`,
-      found: false
-    };
-  }
-  return {
-    profileId: entry.profileId,
-    version: entry.version,
-    intensityId: edition.id,
-    editionId: edition.editionId,
-    editionName: edition.editionName,
-    found: true
-  };
-}
-
-// src/flowView.ts
-var RULE_WORDS = {
-  "notched-state": "changing Notched's own records or settings",
-  "skip-verification": "skipping verification (--no-verify)",
-  "check-changed": "changing what is checked",
-  "repeat-without-change": "repeating a command without changing anything",
-  "test-disabled": "switching off a test",
-  "edit-churn": "editing the same file over and over"
-};
-var ACTION_WORDS = { off: "off", nudge: "warns", block: "stops it", ask: "stops it to ask you" };
-function flowView(entry, editionId2) {
-  let nodes;
-  try {
-    nodes = compileProfileEdition(entry.package, editionId2).nodes;
-  } catch (error) {
-    return { nodes: [], problem: error instanceof Error ? error.message : String(error) };
-  }
-  return { nodes: nodes.map(nodeView) };
-}
-function withFlows(entry) {
-  const { package: _package, intensities, ...card } = entry;
-  return { ...card, intensities: intensities.map((intensity) => ({ ...intensity, flow: flowView(entry, intensity.id) })) };
-}
-function nodeView(node) {
-  const view2 = { moment: node.moment, type: node.type, title: titleFor(node) };
-  const detail = detailFor(node);
-  if (detail) view2.detail = detail;
-  const model = node.model ?? node.judge?.model;
-  if (model) view2.model = modelWords(model);
-  if (isSealed(node)) view2.sealed = true;
-  if (node.when) view2.when = conditionWords(node.when);
-  const blocks = node.settings.blocks;
-  if (blocks === "never" || blocks === "fail" || blocks === "unknown") view2.blocks = blocks;
-  if (node.builtin) view2.builtin = node.builtin;
-  if (node.type === "council") view2.requirements = node.settings.requirements === "guidance" ? "guidance" : "required";
-  return view2;
-}
-function titleFor(node) {
-  switch (node.type) {
-    case "triage":
-      return "Quick check: does the prompt ask for a change?";
-    case "context":
-      return "Prepares what the planners see";
-    case "council":
-      return node.builtin === "council-config" ? "Council plans to-dos (from this machine's Council settings)" : `Council plans to-dos (${(node.members ?? []).map((member) => member.persona).join(", ") || "its members"})`;
-    case "agent-guidance":
-      return "Gives your agent this Profile's guidance";
-    case "supervisor-rules":
-      return node.builtin === "supervisor-default-rules" ? "Watches each tool call with Notched's rules" : "Watches each tool call with this Profile's rules";
-    case "supervisor-model":
-      return "A model looks when a rule flags something";
-    case "checks":
-      return "Runs your project's checks";
-    case "evaluator":
-      return node.builtin === "claims-review" ? "Supervisor reviews the agent's claims (model judgment)" : "A model judges the result (model judgment)";
-    case "guard":
-      return "Notched checks itself, no model";
-    case "gate":
-      return "Decides: passed, failed, or not sure";
-    default:
-      return `Not supported here yet (${node.role ?? node.type})`;
-  }
-}
-function detailFor(node) {
-  switch (node.type) {
-    case "council": {
-      const todos = node.settings.requirements === "guidance" ? "To-dos guide the agent." : "The agent must account for every to-do.";
-      return node.judge ? `${todos} A judge merges the proposals.` : todos;
-    }
-    case "supervisor-rules": {
-      if (!node.rules || Object.keys(node.rules).length === 0) return "Built-in rules at their defaults.";
-      return Object.entries(node.rules).map(([rule, setting]) => `${RULE_WORDS[rule] ?? rule}: ${ACTION_WORDS[setting?.action ?? DEFAULT_RULE_ACTIONS[rule] ?? "nudge"] ?? setting?.action}${setting?.limit ? ` (after ${setting.limit})` : ""}`).join("; ");
-    }
-    case "checks": {
-      const required = node.settings.required;
-      return Array.isArray(required) && required.length ? `Must pass: ${required.join(", ")}.` : "Every check the project defines.";
-    }
-    case "guard":
-      return (node.guards ?? []).map(guardWords).join("; ");
-    case "agent-guidance":
-    case "evaluator":
-    case "supervisor-model":
-      return node.summary;
-    default:
-      return node.summary;
-  }
-}
-function guardWords(check) {
-  switch (check.kind) {
-    case "dependencies-unchanged":
-      return "no dependencies added or changed";
-    case "tests-not-removed":
-      return "no tests removed";
-    case "files-unchanged":
-      return `files matching ${check.glob} unchanged`;
-    case "no-new-files":
-      return `no new files matching ${check.glob}`;
-  }
-}
-function conditionWords(condition) {
-  switch (condition.kind) {
-    case "triage.changeRequested":
-      return "only when the prompt asks for a change";
-    case "checks.passed":
-      return "only when the checks passed";
-    case "checks.failed":
-      return "only when a check failed";
-    case "attempt-below":
-      return `only on the first ${condition.limit - 1} attempt(s)`;
-    case "supervisor.flagged":
-      return `only when Supervisor flagged ${RULE_WORDS[condition.rule] ?? condition.rule}`;
-    case "files.changed":
-      return `only when files matching ${condition.glob} changed`;
-  }
-}
-function modelWords(model) {
-  const kind = { fast: "a fast model", balanced: "a balanced model", strong: "a strong model" }[model.kind];
-  if (model.pinned) return `${kind}: always ${model.pinned}`;
-  if (model.prefer) return `${kind}, preferably ${model.prefer}`;
-  return kind;
-}
-function isSealed(node) {
-  const prompts = [node.prompt, node.judge?.prompt, ...(node.members ?? []).map((member) => member.prompt)];
-  return prompts.some((prompt) => prompt !== void 0 && "sealed" in prompt);
-}
-
-// src/projectProfile.ts
-var ProjectProfileError = class extends Error {
-  constructor(status2, message2) {
-    super(message2);
-    this.status = status2;
-  }
-  status;
-};
-async function projectFile(projectRoot) {
-  const rootReal = await realpath(projectRoot);
-  return join23(rootReal, PROJECT_PROFILE_FILE);
-}
-function projectView(project, entries, file) {
-  const selection = project.state === "ok" ? project.selection : null;
-  return {
-    state: project.state,
-    selection,
-    errors: project.state === "invalid" ? project.errors : [],
-    problem: selection ? validateProjectProfileSelection(selection, entries) : [],
-    file
-  };
-}
-async function readLibraryPage(projectRoot) {
-  const [listing, project, file] = await Promise.all([listedLibrary(), readProjectProfile(projectRoot), projectFile(projectRoot)]);
-  return { entries: listing.all.map((entry) => withFlows(entry)), invalid: listing.invalid, project: projectView(project, listing.all, file), projectRoot };
-}
-async function readProfilePage(projectRoot, profileId, version) {
-  const listing = await listedLibrary();
-  const entry = listing.all.find((item) => item.profileId === profileId && item.version === version);
-  if (!entry) throw new ProjectProfileError(404, `Profile ${profileId}@${version} is not in the library.`);
-  const [project, file] = await Promise.all([readProjectProfile(projectRoot), projectFile(projectRoot)]);
-  return { entry: withFlows(entry), project: projectView(project, listing.all, file) };
-}
-
-// src/feedback.ts
-import { appendFile as appendFile3, lstat as lstat2, mkdir as mkdir16, readFile as readFile22, readdir as readdir3, realpath as realpath2 } from "node:fs/promises";
-import { join as join24, relative as relative2, sep } from "node:path";
-var FEEDBACK_SCHEMA = "notched.feedback/1";
-var FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review"];
-var FEEDBACK_VERDICTS = ["right", "wrong"];
-var MAX_NOTE = 500;
-var MAX_LINES = 2e3;
-var MAX_FILE_BYTES2 = 2 * 1024 * 1024;
-var RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
-var ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
-function isRecord10(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isIso(value) {
-  return typeof value === "string" && ISO_UTC.test(value) && Number.isFinite(Date.parse(value));
-}
-function feedbackKey(answer) {
-  const item = answer.attempt !== null ? `attempt:${answer.attempt}` : `event:${answer.eventReceivedAt ?? ""}`;
-  return `${answer.kind}|${item}|${answer.rule ?? answer.requirementId ?? ""}`;
-}
-function view(value) {
-  if (!isRecord10(value)) return { answer: null, error: "The line is not a JSON object." };
-  if (value["schema"] !== FEEDBACK_SCHEMA) return { answer: null, error: `schema must be '${FEEDBACK_SCHEMA}'.` };
-  if (typeof value["runId"] !== "string" || !RUN_ID.test(value["runId"])) return { answer: null, error: "runId is not a valid run id." };
-  const kind = value["kind"];
-  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review." };
-  const verdict = value["verdict"];
-  if (verdict !== "right" && verdict !== "wrong") return { answer: null, error: "verdict must be right or wrong." };
-  if (!isIso(value["at"])) return { answer: null, error: "at must be an ISO UTC timestamp." };
-  const note = value["note"];
-  if (note !== void 0 && (typeof note !== "string" || note.length > MAX_NOTE)) return { answer: null, error: `note must be a string of at most ${MAX_NOTE} characters when present.` };
-  const attempt = value["attempt"];
-  const eventReceivedAt = value["eventReceivedAt"];
-  const rule = value["rule"];
-  const requirementId = value["requirementId"];
-  const live = kind === "live-block" || kind === "live-nudge";
-  if (live) {
-    if (!isIso(eventReceivedAt)) return { answer: null, error: "A live intervention needs eventReceivedAt (ISO UTC)." };
-    if (typeof rule !== "string" || rule.trim().length === 0 || rule.length > 200) return { answer: null, error: "A live intervention needs a non-empty rule (200 characters or fewer)." };
-    if (attempt !== void 0 || requirementId !== void 0) return { answer: null, error: "A live intervention does not carry an attempt or requirementId." };
-  } else {
-    if (!Number.isSafeInteger(attempt) || attempt < 1) return { answer: null, error: "A Stop-gate or final-review answer needs a positive integer attempt." };
-    if (eventReceivedAt !== void 0 || rule !== void 0) return { answer: null, error: "A Stop-gate or final-review answer does not carry eventReceivedAt or rule." };
-    if (kind === "final-review" && (typeof requirementId !== "string" || requirementId.trim().length === 0 || requirementId.length > 200)) {
-      return { answer: null, error: "A final-review answer needs a non-empty requirementId (200 characters or fewer)." };
-    }
-    if (kind === "gate-block" && requirementId !== void 0) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
-  }
-  const answer = {
-    key: "",
-    runId: value["runId"],
-    kind,
-    verdict,
-    note: typeof note === "string" && note.trim().length > 0 ? note.trim() : null,
-    at: value["at"],
-    attempt: live ? null : attempt,
-    eventReceivedAt: live ? eventReceivedAt : null,
-    rule: live ? rule : null,
-    requirementId: kind === "final-review" ? requirementId : null
-  };
-  answer.key = feedbackKey(answer);
-  return { answer, error: "" };
-}
-async function readFeedback(projectRoot) {
-  const invalid2 = [];
-  const latest = /* @__PURE__ */ new Map();
-  let dir;
-  try {
-    dir = join24(await realpath2(projectRoot), ".notched", "feedback");
-  } catch {
-    return { answers: [], invalid: invalid2 };
-  }
-  let names;
-  try {
-    names = (await readdir3(dir)).filter((name) => name.endsWith(".jsonl")).sort();
-  } catch {
-    return { answers: [], invalid: invalid2 };
-  }
-  for (const name of names) {
-    const runId = name.slice(0, -".jsonl".length);
-    if (!RUN_ID.test(runId)) {
-      invalid2.push({ file: name, line: 0, error: "The file name is not a run id." });
-      continue;
-    }
-    let text4;
-    try {
-      const info = await lstat2(join24(dir, name));
-      if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_FILE_BYTES2) {
-        invalid2.push({ file: name, line: 0, error: "The feedback file is not a regular file of a readable size." });
-        continue;
-      }
-      text4 = await readFile22(join24(dir, name), "utf8");
-    } catch {
-      invalid2.push({ file: name, line: 0, error: "The feedback file could not be read." });
-      continue;
-    }
-    text4.split("\n").slice(0, MAX_LINES).forEach((line, index) => {
-      if (line.trim().length === 0) return;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        invalid2.push({ file: name, line: index + 1, error: "The line is not valid JSON." });
-        return;
-      }
-      const result2 = view(parsed);
-      if (result2.answer === null) {
-        invalid2.push({ file: name, line: index + 1, error: result2.error });
-        return;
-      }
-      if (result2.answer.runId !== runId) {
-        invalid2.push({ file: name, line: index + 1, error: "runId does not match the file name." });
-        return;
-      }
-      latest.set(result2.answer.key, result2.answer);
-    });
-  }
-  return { answers: [...latest.values()].sort((left, right) => Date.parse(right.at) - Date.parse(left.at)), invalid: invalid2 };
-}
-async function readRunFeedback(projectRoot, runId) {
-  const all = await readFeedback(projectRoot);
-  return { answers: all.answers.filter((answer) => answer.runId === runId), invalid: all.invalid.filter((item) => item.file === `${runId}.jsonl`) };
-}
-async function appendFeedback(projectRoot, input) {
-  if (!RUN_ID.test(input.runId)) throw new Error("runId is not a valid run id.");
-  if (!FEEDBACK_KINDS.includes(input.kind)) throw new Error("kind is not a valid intervention kind.");
-  if (!FEEDBACK_VERDICTS.includes(input.verdict)) throw new Error("verdict must be right or wrong.");
-  const note = typeof input.note === "string" ? input.note.trim() : "";
-  if (note.length > MAX_NOTE) throw new Error(`The note is longer than ${MAX_NOTE} characters.`);
-  const live = input.kind === "live-block" || input.kind === "live-nudge";
-  if (live) {
-    if (!isIso(input.eventReceivedAt)) throw new Error("A live intervention needs eventReceivedAt (ISO UTC).");
-    if (typeof input.rule !== "string" || input.rule.trim().length === 0 || input.rule.length > 200) throw new Error("A live intervention needs a rule (200 characters or fewer).");
-  } else {
-    if (!Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("A Stop-gate or final-review answer needs a positive integer attempt.");
-    if (input.kind === "final-review" && (typeof input.requirementId !== "string" || input.requirementId.trim().length === 0 || input.requirementId.length > 200)) {
-      throw new Error("A final-review answer needs a requirementId.");
-    }
-  }
-  const answer = {
-    key: "",
-    runId: input.runId,
-    kind: input.kind,
-    verdict: input.verdict,
-    note: note.length > 0 ? note : null,
-    at: (/* @__PURE__ */ new Date()).toISOString(),
-    attempt: live ? null : input.attempt,
-    eventReceivedAt: live ? input.eventReceivedAt : null,
-    rule: live ? input.rule : null,
-    requirementId: input.kind === "final-review" ? input.requirementId : null
-  };
-  answer.key = feedbackKey(answer);
-  const root = await realpath2(projectRoot);
-  const notched = join24(root, ".notched");
-  const existing = await lstat2(notched).catch(() => void 0);
-  if (existing?.isSymbolicLink()) throw new Error(".notched is a symlink; refusing to write feedback through it.");
-  if (existing && !existing.isDirectory()) throw new Error(".notched is not a directory; refusing to write feedback.");
-  const dir = join24(notched, "feedback");
-  await mkdir16(dir, { recursive: true });
-  const dirReal = await realpath2(dir);
-  const rel = relative2(root, dirReal);
-  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith(sep)) throw new Error("The feedback directory resolves outside the project root.");
-  const file = join24(dirReal, `${input.runId}.jsonl`);
-  const fileInfo = await lstat2(file).catch(() => void 0);
-  if (fileInfo?.isSymbolicLink()) throw new Error("The feedback file is a symlink; refusing to write through it.");
-  if (fileInfo && !fileInfo.isFile()) throw new Error("The feedback file is not a regular file.");
-  if (fileInfo && fileInfo.size > MAX_FILE_BYTES2) throw new Error("The feedback file is too large to append to safely.");
-  const line = `${JSON.stringify({
-    schema: FEEDBACK_SCHEMA,
-    runId: answer.runId,
-    kind: answer.kind,
-    verdict: answer.verdict,
-    ...answer.note !== null ? { note: answer.note } : {},
-    at: answer.at,
-    ...answer.attempt !== null ? { attempt: answer.attempt } : {},
-    ...answer.eventReceivedAt !== null ? { eventReceivedAt: answer.eventReceivedAt } : {},
-    ...answer.rule !== null ? { rule: answer.rule } : {},
-    ...answer.requirementId !== null ? { requirementId: answer.requirementId } : {}
-  })}
-`;
-  await appendFile3(file, line, "utf8");
-  return answer;
-}
-function feedbackSummary(answers, windowStart) {
-  const inWindow = answers.filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
-  const byKind = FEEDBACK_KINDS.map((kind) => {
-    const items = inWindow.filter((answer) => answer.kind === kind);
-    return { kind, answered: items.length, wrong: items.filter((answer) => answer.verdict === "wrong").length };
-  }).filter((row) => row.answered > 0);
-  return {
-    answered: inWindow.length,
-    wrong: inWindow.filter((answer) => answer.verdict === "wrong").length,
-    byKind
-  };
-}
-
-// src/machine.ts
-import { readFile as readFile23 } from "node:fs/promises";
-var MAX_CONFIG_BYTES = 512 * 1024;
-function providerSourceText(source, home) {
-  if (source === "environment") return "set in the environment";
-  if (source === "plugin") return "found in the Notched plugin's settings in Claude Code";
-  if (source === "project") return "found in this project's .env.local";
-  if (source === "machine") return `found in ${home}/.env.local`;
-  return "missing";
-}
-function configWhere(source, path, home) {
-  return source === "project" ? "this project's own file" : `Notched's per-machine folder (${home})`;
-}
-async function readConfig(file, home) {
-  const view2 = { source: file.source, path: file.path, where: configWhere(file.source, file.path, home), provider: null, model: null, triage: null, memberCount: null };
-  let parsed;
-  try {
-    const text4 = await readFile23(file.path, "utf8");
-    if (text4.length > MAX_CONFIG_BYTES) return view2;
-    parsed = JSON.parse(text4);
-  } catch {
-    return view2;
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return view2;
-  const record6 = parsed;
-  if (typeof record6["provider"] === "string") view2.provider = record6["provider"];
-  if (typeof record6["model"] === "string") view2.model = record6["model"];
-  if (Array.isArray(record6["members"])) {
-    view2.memberCount = record6["members"].length;
-    const first = record6["members"].find((member) => typeof member === "object" && member !== null && !Array.isArray(member));
-    if (first) {
-      if (view2.provider === null && typeof first["provider"] === "string") view2.provider = first["provider"];
-      if (view2.model === null && typeof first["model"] === "string") view2.model = first["model"];
-    }
-  }
-  const triage = record6["triage"];
-  if (typeof triage === "object" && triage !== null && !Array.isArray(triage)) {
-    const triageRecord = triage;
-    const provider = ["jev", "openrouter"].find((id) => typeof triageRecord[id] === "object" && triageRecord[id] !== null) ?? null;
-    const inner = provider ? triageRecord[provider] : void 0;
-    view2.triage = { provider, model: inner && typeof inner["model"] === "string" ? inner["model"] : null };
-  }
-  return view2;
-}
-async function readSettings(projectRoot) {
-  const home = notchedHome();
-  const [install, raw, pluginState] = await Promise.all([notchedInstallStatus(projectRoot), describeProviderSettings(projectRoot), readPluginState()]);
-  const sources = { OPENROUTER_API_KEY: sourceWithPlugin(raw.OPENROUTER_API_KEY, "OPENROUTER_API_KEY", pluginState), JEV_API_KEY: sourceWithPlugin(raw.JEV_API_KEY, "JEV_API_KEY", pluginState) };
-  const councilFile = findConfigFile(projectRoot, "notched.council.json");
-  const supervisorFile = findConfigFile(projectRoot, "notched.supervisor.json");
-  const [council, supervisor] = await Promise.all([
-    councilFile ? readConfig(councilFile, home) : Promise.resolve(null),
-    supervisorFile ? readConfig(supervisorFile, home) : Promise.resolve(null)
-  ]);
-  return {
-    notchedHome: home,
-    install,
-    plugin: pluginInUse(pluginState),
-    providers: [
-      { id: "openrouter", label: "OpenRouter", setting: "OPENROUTER_API_KEY", source: sources.OPENROUTER_API_KEY, where: providerSourceText(sources.OPENROUTER_API_KEY, home) },
-      { id: "jev", label: "Jev", setting: "JEV_API_KEY", source: sources.JEV_API_KEY, where: providerSourceText(sources.JEV_API_KEY, home) }
-    ],
-    council,
-    supervisor
-  };
-}
-
-// src/home.ts
-import { existsSync as existsSync5 } from "node:fs";
-import { readFile as readFile29 } from "node:fs/promises";
-import { basename as basename2, join as join31, resolve as resolve10 } from "node:path";
-
-// src/editions.ts
-import { readdir as readdir4 } from "node:fs/promises";
-
-// src/hookEditions.ts
-import { mkdtemp, rm as rm10, writeFile as writeFile15 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join as join25 } from "node:path";
-var CACHE_MS = 5e3;
-var cache = /* @__PURE__ */ new Map();
-function forgetHookEditions() {
-  cache.clear();
-}
-function hookEditions(projectRoot, environment = process.env) {
-  const hit = cache.get(projectRoot);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.view;
-  const view2 = askInstalledHookEditions({ projectRoot }, environment);
-  cache.set(projectRoot, { at: Date.now(), view: view2 });
-  return view2;
-}
-async function hookEditionsForPackage(packageText, fileName, projectRoot, environment = process.env) {
-  const dir = await mkdtemp(join25(tmpdir(), "notched-edition-check-"));
-  try {
-    await writeFile15(join25(dir, fileName), packageText, "utf8");
-    return await askInstalledHookEditions({ projectRoot, libraryDir: dir }, environment);
-  } finally {
-    await rm10(dir, { recursive: true, force: true }).catch(() => void 0);
-  }
-}
-
-// src/editions.ts
-function editionSummary(choice, entries) {
-  if (choice.state === "none") return { state: "none", source: null, where: null, editionId: null, editionName: null, key: null, found: false, errors: [], selection: null };
-  if (choice.state === "invalid") return { state: "invalid", source: choice.source, where: choice.where, editionId: null, editionName: null, key: null, found: false, errors: choice.errors, selection: null };
-  const entry = entries.find((item) => item.profileId === choice.selection.profileId && item.version === choice.selection.version);
-  const edition = entry?.intensities.find((intensity) => intensity.id === choice.selection.intensityId);
-  const editionId2 = edition?.editionId ?? `${choice.selection.profileId}@${choice.selection.version}/${choice.selection.intensityId}`;
-  return {
-    state: "ok",
-    source: choice.source,
-    where: choice.where,
-    editionId: editionId2,
-    key: `${editionId2}@${choice.selection.version}`,
-    editionName: edition?.editionName ?? `${choice.selection.profileId} ${choice.selection.version} \xB7 ${choice.selection.intensityId}`,
-    found: edition !== void 0,
-    errors: [],
-    selection: { profileId: choice.selection.profileId, version: choice.selection.version, intensityId: choice.selection.intensityId }
-  };
-}
-async function readEditionSummary(projectRoot) {
-  const [choice, library] = await Promise.all([readEditionChoice(projectRoot), listedLibrary()]);
-  return editionSummary(choice, library.all);
-}
-async function folderExists(path) {
-  try {
-    const entries = await readdir4(path);
-    return Array.isArray(entries);
-  } catch {
-    return false;
-  }
-}
-async function readSeenProjectViews() {
-  const seen = await readSeenProjects();
-  return Promise.all(seen.map(async (item) => ({
-    path: item.path,
-    name: item.path.split(/[\\/]/).filter(Boolean).at(-1) ?? item.path,
-    lastRunAt: item.lastRunAt,
-    exists: await folderExists(item.path),
-    choice: await readEditionSummary(item.path)
-  })));
-}
-function isSeenProject(path, projects) {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-  return projects.some((project) => project.path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() === normalized);
-}
-function selectionLabel(entry, selection) {
-  return entry.intensities.find((intensity) => intensity.id === selection.intensityId)?.editionName ?? `${entry.profileId} ${entry.version} \xB7 ${selection.intensityId}`;
-}
-async function planEditionChange(input) {
-  const library = await listedLibrary();
-  if (input.scope === "clear") {
-    return { scope: "clear", selection: null, projectRoot: input.projectRoot, target: "reset this project to the machine's default Profile", needs: [] };
-  }
-  if (!input.selection) throw new Error("A Profile and intensity are required.");
-  const all = library.all;
-  const errors = validateProjectProfileSelection(input.selection, all);
-  if (errors.length > 0) throw new Error(errors.join(" "));
-  const entry = all.find((item) => item.profileId === input.selection.profileId && item.version === input.selection.version);
-  const v2 = entry.format === "notched.profile/2";
-  const hook = await hookEditions(input.scope === "every" ? notchedHome() : input.projectRoot);
-  const { profileId, version, intensityId } = input.selection;
-  const check = hook.state === "ok" ? hook.editions.find((item) => item.profileId === profileId && item.version === version && item.editionId === intensityId) : void 0;
-  if (check && !check.runs) throw new Error(cannotRunLine(hook, profileId, version, intensityId));
-  const needs = v2 ? [] : await editionNeeds(entry, intensityId, input.projectRoot);
-  if (hook.state !== "ok") needs.unshift(hook.message);
-  else if (!check) needs.unshift(cannotRunLine(hook, profileId, version, intensityId));
-  else needs.push(...check.notes ?? []);
-  return {
-    scope: input.scope,
-    selection: input.selection,
-    projectRoot: input.projectRoot,
-    target: input.scope === "every" ? `make ${selectionLabel(entry, input.selection)} the default for every project on this machine` : `use ${selectionLabel(entry, input.selection)} only in ${input.projectRoot}`,
-    needs
-  };
-}
-
-// src/liveRuns.ts
-import { lstat as lstat3, readFile as readFile24, readdir as readdir5, realpath as realpath3 } from "node:fs/promises";
-import { join as join26, resolve as resolve8, sep as sep2 } from "node:path";
-var MAX_JSON_BYTES = 1048576;
-var MAX_LOG_BYTES = 20971520;
-var MAX_SESSIONS = 100;
-var MAX_RUNS = 2e3;
-var SHA2562 = /^sha256:[0-9a-f]{64}$/;
-var ISO_UTC2 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
-var END_REASONS = /* @__PURE__ */ new Set(["stopped", "session-ended", "superseded", "gate-failed"]);
-var EVENT_NAMES = new Set(HOOK_EVENTS);
-var TEST_LIKE = /\b(test|tests|typecheck|tsc|lint|vitest|jest|mocha|playwright)\b/i;
-async function findProjectRoot(startDir) {
-  const override = process.env["NOTCHED_PROJECT_ROOT"];
-  if (override && override.trim().length > 0) return resolve8(override);
-  let directory = resolve8(startDir);
-  for (let depth = 0; depth < 10; depth += 1) {
-    if (await exists(join26(directory, ".git")) || await exists(join26(directory, "pnpm-workspace.yaml"))) return directory;
-    const parent = resolve8(directory, "..");
-    if (parent === directory) break;
-    directory = parent;
-  }
-  return process.cwd();
-}
-async function exists(path) {
-  try {
-    await lstat3(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function within(base, target) {
-  return target === base || target.startsWith(`${base}${sep2}`);
-}
-async function realOrUndefined(path) {
-  try {
-    return await realpath3(path);
-  } catch {
-    return void 0;
-  }
-}
-function isIso2(value) {
-  return typeof value === "string" && ISO_UTC2.test(value) && Number.isFinite(Date.parse(value));
-}
-function isNonEmpty(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
-function optionalNonEmpty(value) {
-  return value === void 0 || isNonEmpty(value);
-}
-function optionalString(value) {
-  return value === void 0 || typeof value === "string";
-}
-function optionalBoolean(value) {
-  return value === void 0 || typeof value === "boolean";
-}
-function parseSession(value) {
-  if (!isRecord(value) || value.schema !== SESSION_SCHEMA) return void 0;
-  if (!isNonEmpty(value.sessionId) || !isNonEmpty(value.flowId)) return void 0;
-  if (!Array.isArray(value.runIds) || !value.runIds.every(isNonEmpty)) return void 0;
-  if (!optionalNonEmpty(value.activeRunId)) return void 0;
-  return value;
-}
-function parseRun(value) {
-  if (!isRecord(value) || value.schema !== RUN_SCHEMA) return void 0;
-  if (!isNonEmpty(value.runId) || !isNonEmpty(value.flowId) || !isNonEmpty(value.sessionId)) return void 0;
-  if (value.status !== "active" && value.status !== "ended") return void 0;
-  if (!isIso2(value.startedAt)) return void 0;
-  const prompt = value.prompt;
-  if (!isRecord(prompt) || !SHA2562.test(String(prompt.sha256)) || !Number.isInteger(prompt.length) || prompt.length < 0) {
-    return void 0;
-  }
-  if (value.status === "ended") {
-    if (!isIso2(value.endedAt) || !isNonEmpty(value.endReason) || !END_REASONS.has(value.endReason)) return void 0;
-  } else if (value.endedAt !== void 0 || value.endReason !== void 0) {
-    return void 0;
-  }
-  return value;
-}
-function parseEvent(value) {
-  if (!isRecord(value) || value.schema !== EVENT_SCHEMA) return void 0;
-  if (!isNonEmpty(value.sessionId) || !isIso2(value.receivedAt)) return void 0;
-  if (typeof value.event !== "string" || !EVENT_NAMES.has(value.event)) return void 0;
-  if (value.decision !== "observed" && value.decision !== "denied") return void 0;
-  if (value.decision === "denied" && !isNonEmpty(value.reason)) return void 0;
-  if (!optionalNonEmpty(value.runId)) return void 0;
-  if (!optionalString(value.tool) || !optionalString(value.path) || !optionalString(value.command)) return void 0;
-  if (!optionalString(value.reason)) return void 0;
-  if (!optionalBoolean(value.commandTruncated) || !optionalBoolean(value.stopHookActive)) return void 0;
-  if (value.inputSha256 !== void 0 && !SHA2562.test(String(value.inputSha256))) return void 0;
-  if (value.promptSha256 !== void 0 && !SHA2562.test(String(value.promptSha256))) return void 0;
-  if (value.promptLength !== void 0 && (!Number.isInteger(value.promptLength) || value.promptLength < 0)) return void 0;
-  if (value.supervisor !== void 0) {
-    const supervisor = value.supervisor;
-    if (!isRecord(supervisor)) return void 0;
-    if (supervisor["action"] !== "nudge" && supervisor["action"] !== "block") return void 0;
-    if (typeof supervisor["rule"] !== "string" || supervisor["rule"].trim().length === 0 || supervisor["rule"].length > 200) return void 0;
-  }
-  return value;
-}
-function toEventView(record6, index) {
-  return {
-    index,
-    receivedAt: record6.receivedAt,
-    event: record6.event,
-    ...record6.runId ? { runId: record6.runId } : {},
-    ...record6.tool ? { tool: record6.tool } : {},
-    ...record6.path ? { path: record6.path } : {},
-    ...record6.command ? { command: record6.command, ...record6.commandTruncated ? { commandTruncated: true } : {} } : {},
-    decision: record6.decision,
-    ...record6.reason ? { reason: record6.reason } : {},
-    ...record6.promptSha256 ? { promptSha256: record6.promptSha256 } : {},
-    ...record6.promptLength !== void 0 ? { promptLength: record6.promptLength } : {},
-    ...record6.stopHookActive !== void 0 ? { stopHookActive: record6.stopHookActive } : {},
-    ...record6.inputSha256 ? { inputSha256: record6.inputSha256 } : {},
-    ...typeof record6.toolUseId === "string" && record6.toolUseId.length <= 200 ? { toolUseId: record6.toolUseId } : {},
-    ...record6.supervisor ? { supervisor: { action: record6.supervisor.action, rule: record6.supervisor.rule, ...record6.supervisor.held ? { held: true } : {} } } : {}
-  };
-}
-function countTestLike(events) {
-  return events.filter((event) => event.tool === "Bash" && event.command !== void 0 && TEST_LIKE.test(event.command)).length;
-}
-function toRunView(run2, events) {
-  const end = run2.endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
-  const durationMs = Math.max(0, Date.parse(end) - Date.parse(run2.startedAt));
-  return {
-    runId: run2.runId,
-    flowId: run2.flowId,
-    sessionId: run2.sessionId,
-    status: run2.status,
-    startedAt: run2.startedAt,
-    ...run2.endedAt ? { endedAt: run2.endedAt } : {},
-    ...run2.endReason ? { endReason: run2.endReason } : {},
-    durationMs,
-    prompt: { sha256: run2.prompt.sha256, length: run2.prompt.length, shortHash: `${run2.prompt.sha256.slice(0, 19)}\u2026` },
-    counts: {
-      toolCalls: events.filter((event) => event.tool !== void 0).length,
-      denials: events.filter((event) => event.decision === "denied").length,
-      testLikeCommands: countTestLike(events)
-    },
-    events
-  };
-}
-async function loadLiveRuns(startDir) {
-  const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
-  const notes = [
-    "Prompt text is never stored. Each run records only a shortened SHA-256 and the prompt length.",
-    "Test-like command counts are a simple text match on recorded Bash commands; they are not evidence that a check passed.",
-    "These events were recorded by Notched's Claude Code hooks. They are real run data, not the simulated sample runs.",
-    "Everything here is read-only. The Desktop never writes, moves, or deletes run data."
-  ];
-  const root = await findProjectRoot(startDir);
-  const rootReal = await realOrUndefined(root);
-  const statePath2 = join26(root, ".notched", "claude-code");
-  const stateReal = await realOrUndefined(statePath2);
-  if (!rootReal || !stateReal || !within(rootReal, stateReal)) {
-    return {
-      available: false,
-      reason: `No readable Claude Code state under ${join26(".notched", "claude-code")} for this project. The hooks may not be installed, or no session has run yet.`,
-      generatedAt,
-      stateLocation: join26(".notched", "claude-code"),
-      totals: { sessions: 0, runs: 0, activeRuns: 0, events: 0, deniedEvents: 0, eventsOutsideRuns: 0, testLikeCommands: 0 },
-      sessions: [],
-      unlistedRuns: [],
-      outsideEvents: [],
-      skipped: { files: 0, lines: 0, partialLines: 0 },
-      notes
-    };
-  }
-  const skipped = { files: 0, lines: 0, partialLines: 0 };
-  const sessions = /* @__PURE__ */ new Map();
-  const runs = /* @__PURE__ */ new Map();
-  const eventsByRun = /* @__PURE__ */ new Map();
-  const outsideEvents = [];
-  const allEvents = [];
-  const sessionDir = join26(stateReal, "sessions");
-  for (const entry of await safeDirectory(sessionDir, MAX_SESSIONS, skipped)) {
-    if (!entry.endsWith(".json")) continue;
-    const value = await readJsonFile(join26(sessionDir, entry), stateReal, skipped);
-    if (value === void 0) continue;
-    const session = parseSession(value);
-    if (!session || session.sessionId !== entry.slice(0, -".json".length)) {
-      skipped.files += 1;
-      continue;
-    }
-    sessions.set(session.sessionId, session);
-  }
-  const runDir = join26(stateReal, "runs");
-  for (const entry of await safeDirectory(runDir, MAX_RUNS, skipped)) {
-    if (!entry.endsWith(".json")) continue;
-    const value = await readJsonFile(join26(runDir, entry), stateReal, skipped);
-    if (value === void 0) continue;
-    const run2 = parseRun(value);
-    if (!run2 || run2.runId !== entry.slice(0, -".json".length)) {
-      skipped.files += 1;
-      continue;
-    }
-    runs.set(run2.runId, run2);
-  }
-  for (const entry of await safeDirectory(stateReal, MAX_SESSIONS * 4, skipped)) {
-    if (!entry.endsWith(".jsonl")) continue;
-    const filePath = join26(stateReal, entry);
-    const fileReal = await realOrUndefined(filePath);
-    if (!fileReal || !within(stateReal, fileReal)) {
-      skipped.files += 1;
-      continue;
-    }
-    const info = await lstat3(filePath).catch(() => void 0);
-    if (!info || !info.isFile()) {
-      skipped.files += 1;
-      continue;
-    }
-    if (info.size > MAX_LOG_BYTES) {
-      skipped.files += 1;
-      continue;
-    }
-    let text4;
-    try {
-      text4 = await readFile24(filePath, "utf8");
-    } catch {
-      skipped.files += 1;
-      continue;
-    }
-    const segments = text4.split("\n");
-    const endsWithNewline = text4.endsWith("\n");
-    for (let index = 0; index < segments.length; index += 1) {
-      const line = segments[index];
-      if (line.trim().length === 0) continue;
-      const isFinalSegment = index === segments.length - 1 && !endsWithNewline;
-      let parsed;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        if (isFinalSegment) skipped.partialLines += 1;
-        else skipped.lines += 1;
-        continue;
-      }
-      const record6 = parseEvent(parsed);
-      if (!record6) {
-        skipped.lines += 1;
-        continue;
-      }
-      allEvents.push({ sessionId: record6.sessionId, event: toEventView(record6, index) });
-    }
-  }
-  for (const { sessionId, event } of allEvents) {
-    const runId = event.runId;
-    if (runId && runs.has(runId) && runs.get(runId).sessionId === sessionId) {
-      const list = eventsByRun.get(runId) ?? [];
-      list.push(event);
-      eventsByRun.set(runId, list);
-    } else {
-      outsideEvents.push({ sessionId, runId: runId ?? null, event });
-    }
-  }
-  const sessionViews = [];
-  const listedRunIds = /* @__PURE__ */ new Set();
-  for (const session of sessions.values()) {
-    const sessionRuns = [];
-    for (const runId of session.runIds) {
-      const run2 = runs.get(runId);
-      if (run2 && run2.sessionId === session.sessionId) {
-        sessionRuns.push(run2);
-        listedRunIds.add(run2.runId);
-      }
-    }
-    for (const run2 of runs.values()) {
-      if (run2.sessionId === session.sessionId && !listedRunIds.has(run2.runId)) {
-        sessionRuns.push(run2);
-        listedRunIds.add(run2.runId);
-      }
-    }
-    sessionRuns.sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt));
-    const runViews = sessionRuns.map((run2) => toRunView(run2, eventsByRun.get(run2.runId) ?? []));
-    const outsideForSession = outsideEvents.filter((event) => event.sessionId === session.sessionId).length;
-    const starts = runViews.map((run2) => Date.parse(run2.startedAt));
-    const ends = runViews.map((run2) => Date.parse(run2.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()));
-    sessionViews.push({
-      sessionId: session.sessionId,
-      flowId: session.flowId,
-      status: runViews.some((run2) => run2.status === "active") ? "active" : "ended",
-      activeRunId: session.activeRunId ?? null,
-      ...starts.length > 0 ? { startedAt: new Date(Math.min(...starts)).toISOString() } : {},
-      ...ends.length > 0 ? { endedAt: new Date(Math.max(...ends)).toISOString() } : {},
-      durationMs: starts.length > 0 ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null,
-      runs: runViews,
-      outsideEventCount: outsideForSession
-    });
-  }
-  sessionViews.sort((left, right) => Date.parse(right.endedAt ?? right.startedAt ?? generatedAt) - Date.parse(left.endedAt ?? left.startedAt ?? generatedAt));
-  const unlistedRuns = [...runs.values()].filter((run2) => !listedRunIds.has(run2.runId)).sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt)).map((run2) => toRunView(run2, eventsByRun.get(run2.runId) ?? []));
-  const runViewsAll = [...sessionViews.flatMap((session) => session.runs), ...unlistedRuns];
-  const eventCount = allEvents.length;
-  const deniedEvents = runViewsAll.reduce((total, run2) => total + run2.counts.denials, 0) + outsideEvents.filter((entry) => entry.event.decision === "denied").length;
-  const testLikeCommands = runViewsAll.reduce((total, run2) => total + run2.counts.testLikeCommands, 0);
-  return {
-    available: true,
-    generatedAt,
-    stateLocation: join26(".notched", "claude-code"),
-    totals: {
-      sessions: sessionViews.length,
-      runs: runViewsAll.length,
-      activeRuns: runViewsAll.filter((run2) => run2.status === "active").length,
-      events: eventCount,
-      deniedEvents,
-      eventsOutsideRuns: outsideEvents.length,
-      testLikeCommands
-    },
-    sessions: sessionViews,
-    unlistedRuns,
-    outsideEvents: outsideEvents.sort((left, right) => Date.parse(left.event.receivedAt) - Date.parse(right.event.receivedAt)),
-    skipped,
-    notes
-  };
-}
-async function safeDirectory(path, limit, skipped) {
-  const entries = await readdir5(path, { withFileTypes: true }).catch(() => []);
-  const names = [];
-  for (const entry of entries) {
-    if (names.length >= limit) {
-      skipped.files += 1;
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    names.push(entry.name);
-  }
-  return names.sort();
-}
-async function readJsonFile(path, stateReal, skipped) {
-  const fileReal = await realOrUndefined(path);
-  if (!fileReal || !within(stateReal, fileReal)) {
-    skipped.files += 1;
-    return void 0;
-  }
-  const info = await lstat3(path).catch(() => void 0);
-  if (!info || !info.isFile() || info.size > MAX_JSON_BYTES) {
-    skipped.files += 1;
-    return void 0;
-  }
-  try {
-    return JSON.parse(await readFile24(path, "utf8"));
-  } catch {
-    skipped.files += 1;
-    return void 0;
-  }
-}
-
-// src/runDetail.ts
-import { readFile as readFile26, readdir as readdir7, realpath as realpath4, stat as stat2 } from "node:fs/promises";
-import { isAbsolute as isAbsolute2, join as join28, relative as relative3, resolve as resolve9, sep as sep3 } from "node:path";
-
 // ../../packages/receipts/src/create.ts
-import { createHash as createHash7, randomUUID as randomUUID6, timingSafeEqual } from "node:crypto";
+import { createHash as createHash7, randomUUID as randomUUID7, timingSafeEqual } from "node:crypto";
 
 // ../../packages/receipts/src/schema.ts
-var SHA2563 = /^sha256:[0-9a-f]{64}$/;
+var SHA2562 = /^sha256:[0-9a-f]{64}$/;
 var STABLE_ID3 = /^[a-z][a-z0-9._-]*$/;
-var PROFILE_VERSION4 = /^\d+\.\d+$/;
-var ISO_UTC3 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+var PROFILE_VERSION3 = /^\d+\.\d+$/;
+var ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
 var STATUSES2 = ["PASS", "FAIL", "UNKNOWN"];
 var NOT_CHECKED_REASONS = ["no-change", "no-checks", "no-gate-step", "session-ended", "superseded"];
 var text = (extra = {}) => ({ kind: "string", ...extra });
 var optionalText = text({ optional: true });
 var timestamp = text({
-  check: (value) => ISO_UTC3.test(value) && Number.isFinite(Date.parse(value)) ? void 0 : "must be an ISO 8601 UTC timestamp"
+  check: (value) => ISO_UTC.test(value) && Number.isFinite(Date.parse(value)) ? void 0 : "must be an ISO 8601 UTC timestamp"
 });
 var resultSpec = {
   kind: "object",
@@ -5713,7 +3383,7 @@ var resultSpec = {
     required: { kind: "boolean" }
   }
 };
-var evidenceBaseFields = { ref: text(), sha256: text({ pattern: SHA2563 }), mediaType: optionalText };
+var evidenceBaseFields = { ref: text(), sha256: text({ pattern: SHA2562 }), mediaType: optionalText };
 var evidence11Spec = { kind: "object", fields: {
   ...evidenceBaseFields,
   provenance: { kind: "object", fields: {
@@ -5754,9 +3424,9 @@ var receiptSpec = {
       kind: "object",
       fields: {
         id: text({ pattern: STABLE_ID3 }),
-        version: text({ pattern: PROFILE_VERSION4 }),
+        version: text({ pattern: PROFILE_VERSION3 }),
         intensityId: text({ pattern: STABLE_ID3 }),
-        packageHash: text({ pattern: SHA2563 })
+        packageHash: text({ pattern: SHA2562 })
       }
     },
     requirements: { kind: "array", items: resultSpec },
@@ -6021,10 +3691,10 @@ var RECEIPT_FORMAT = "notched.receipt/2";
 var SIGNATURE_STATEMENT_TYPE = "notched.receipt-signature/1";
 var RECEIPT_V2_MINOR = 0;
 var RECEIPT_V2_VERSION = `2.${RECEIPT_V2_MINOR}`;
-var SHA2564 = /^sha256:[0-9a-f]{64}$/;
+var SHA2563 = /^sha256:[0-9a-f]{64}$/;
 var STABLE_ID4 = /^[a-z][a-z0-9._-]*$/;
 var EXTENSION_NAME = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
-var PROFILE_VERSION5 = /^\d+\.\d+$/;
+var PROFILE_VERSION4 = /^\d+\.\d+$/;
 var SCHEMA_VERSION = /^2\.\d+$/;
 var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 var STATUSES3 = ["PASS", "FAIL", "UNKNOWN"];
@@ -6077,7 +3747,7 @@ var RECEIPT_V2_SPEC = {
         id: text2("The run this receipt is about."),
         attempt: { t: "integer", minimum: 1 },
         flowId: optional(text2("Links the runs of one session or task.")),
-        previousReceipt: optional(text2("Content digest of this run's previous attempt receipt.", { pattern: SHA2564 }))
+        previousReceipt: optional(text2("Content digest of this run's previous attempt receipt.", { pattern: SHA2563 }))
       }
     },
     producer: {
@@ -6108,13 +3778,13 @@ var RECEIPT_V2_SPEC = {
       t: "object",
       fields: {
         id: text2(void 0, { pattern: STABLE_ID4 }),
-        version: text2("Exact MAJOR.MINOR.", { pattern: PROFILE_VERSION5 }),
+        version: text2("Exact MAJOR.MINOR.", { pattern: PROFILE_VERSION4 }),
         intensityId: text2(void 0, { pattern: STABLE_ID4 }),
-        packageHash: text2("SHA-256 of the canonical package. Names the content; does not prove the publisher.", { pattern: SHA2564 }),
+        packageHash: text2("SHA-256 of the canonical package. Names the content; does not prove the publisher.", { pattern: SHA2563 }),
         publisher: optional(text2("Who the producer believes published it. Proven only by a publisher proof, outside the receipt."))
       }
     },
-    taskContract: optional({ t: "object", fields: { id: text2(), digest: text2(void 0, { pattern: SHA2564 }) } }),
+    taskContract: optional({ t: "object", fields: { id: text2(), digest: text2(void 0, { pattern: SHA2563 }) } }),
     steps: {
       t: "array",
       items: {
@@ -6141,7 +3811,7 @@ var RECEIPT_V2_SPEC = {
         t: "object",
         fields: {
           ref: text2("Where the producer kept it. The hash, not the ref, identifies the content."),
-          sha256: text2(void 0, { pattern: SHA2564 }),
+          sha256: text2(void 0, { pattern: SHA2563 }),
           mediaType: optional(text2()),
           keptUntil: optional(time("When the producer will delete it. After that only the hash remains.")),
           provenance: {
@@ -6167,7 +3837,7 @@ var RECEIPT_V2_SPEC = {
     commitments: optional({
       t: "array",
       doc: "Salted commitments to content the receipt must not hold (the prompt). The salt stays with the producer, so the receipt can be shared without the content being guessable, and opened later by revealing salt and content.",
-      items: { t: "object", fields: { subject: text2(void 0, { pattern: STABLE_ID4 }), scheme: text2(void 0, { oneOf: ["hmac-sha256"] }), value: text2(void 0, { pattern: SHA2564 }) } }
+      items: { t: "object", fields: { subject: text2(void 0, { pattern: STABLE_ID4 }), scheme: text2(void 0, { oneOf: ["hmac-sha256"] }), value: text2(void 0, { pattern: SHA2563 }) } }
     }),
     gate: {
       t: "object",
@@ -6202,7 +3872,7 @@ var ENVELOPE_V2_SPEC = {
   fields: {
     format: text2(void 0, { oneOf: [RECEIPT_FORMAT] }),
     receipt: { t: "object", fields: {}, doc: "Checked against the receipt schema separately." },
-    integrity: { t: "object", fields: { algorithm: text2(void 0, { oneOf: ["sha256"] }), canonicalization: text2(void 0, { oneOf: ["RFC8785"] }), digest: text2(void 0, { pattern: SHA2564 }) } },
+    integrity: { t: "object", fields: { algorithm: text2(void 0, { oneOf: ["sha256"] }), canonicalization: text2(void 0, { oneOf: ["RFC8785"] }), digest: text2(void 0, { pattern: SHA2563 }) } },
     signatures: { t: "array", items: SIGNATURE_SPEC },
     timestamps: optional({
       t: "array",
@@ -6439,6 +4109,7 @@ var LIMITATION_CODES = [
   { code: "model-judgment", meaning: "A verdict in the receipt is a model's judgment over the evidence it was sent, not proof.", match: /^(Supervisor's final review is a model judgment|Profile evaluators are model judgment)/ },
   { code: "claims-unconfirmed", meaning: "The review could not confirm some PASS claims (not blocking in this Profile).", match: /^Supervisor could not confirm these PASS claims/ },
   { code: "non-blocking-result", meaning: "A step did not pass, but this Profile does not block on it.", match: /\(does not block in this (?:Profile|edition)\)$/ },
+  { code: "check-matched-by-role", meaning: "A check the Profile requires was matched to a project check with another id that does the same job (added 2026-12-18).", match: /^This Profile's required check '.+' was matched to the project's '.+'/ },
   { code: "step-skipped", meaning: "A stop step did not run because its condition did not hold.", match: /^Stop step '.+' did not run/ },
   { code: "shared-working-tree", meaning: "Other agents' changes during the run are in the same diff.", match: /^In a shared working tree/ },
   { code: "evidence-shortened", meaning: "A reviewer saw a shortened diff or check output.", match: /^The review saw a shortened/ },
@@ -6451,18 +4122,18 @@ function limitationCode(text4) {
 }
 
 // src/finalReview.ts
-import { readFile as readFile25, readdir as readdir6 } from "node:fs/promises";
-import { join as join27 } from "node:path";
+import { readFile as readFile18, readdir as readdir4 } from "node:fs/promises";
+import { join as join20 } from "node:path";
 var FINAL_REVIEW_SCHEMA = "notched.claude-code.final-review/1";
 var MAX_RECORD_BYTES2 = 512 * 1024;
 var MAX_ATTEMPTS2 = 100;
-var RUN_ID2 = /^[A-Za-z0-9_-]{1,128}$/;
+var RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 var FILE_ATTEMPT = /\.attempt-(\d+)\.json$/;
 var REVIEW_STATUS = /* @__PURE__ */ new Set(["OK", "SKIPPED", "UNKNOWN"]);
 var BLOCK_ON = /* @__PURE__ */ new Set(["contradicted", "unverified"]);
 var CLAIM_STATUS = /* @__PURE__ */ new Set(["PASS", "FAIL", "UNKNOWN"]);
 var FINDING_STATUS = /* @__PURE__ */ new Set(["SUPPORTED", "CONTRADICTED", "UNVERIFIED", "NOT_REVIEWED"]);
-function isRecord11(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function isText(value, max = 2e3) {
@@ -6473,7 +4144,7 @@ function isCount(value) {
 }
 function parseAttempt(value, expectedAttempt, runId) {
   const errors = [];
-  if (!isRecord11(value)) return { attempt: null, errors: ["The review record must be a JSON object."] };
+  if (!isRecord5(value)) return { attempt: null, errors: ["The review record must be a JSON object."] };
   if (value["schema"] !== FINAL_REVIEW_SCHEMA) errors.push(`schema must be '${FINAL_REVIEW_SCHEMA}'.`);
   if (value["runId"] !== runId) errors.push("runId does not match the run this record belongs to.");
   if (value["attempt"] !== expectedAttempt) errors.push("attempt does not match the file name.");
@@ -6485,7 +4156,7 @@ function parseAttempt(value, expectedAttempt, runId) {
   if (!Array.isArray(value["findings"])) errors.push("findings must be a list.");
   else {
     value["findings"].forEach((raw, index) => {
-      if (!isRecord11(raw)) {
+      if (!isRecord5(raw)) {
         errors.push(`findings[${index}] must be an object.`);
         return;
       }
@@ -6510,7 +4181,7 @@ function parseAttempt(value, expectedAttempt, runId) {
   if (!Array.isArray(value["calls"])) errors.push("calls must be a list.");
   else {
     value["calls"].forEach((raw, index) => {
-      if (!isRecord11(raw)) {
+      if (!isRecord5(raw)) {
         errors.push(`calls[${index}] must be an object.`);
         return;
       }
@@ -6535,7 +4206,7 @@ function parseAttempt(value, expectedAttempt, runId) {
   }
   const totalsRaw = value["totals"];
   const totals = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: null, durationMs: 0 };
-  if (!isRecord11(totalsRaw)) errors.push("totals must be an object.");
+  if (!isRecord5(totalsRaw)) errors.push("totals must be an object.");
   else {
     for (const key2 of ["inputTokens", "outputTokens", "totalTokens", "durationMs"]) if (!isCount(totalsRaw[key2])) errors.push(`totals.${key2} must be a non-negative integer.`);
     if (totalsRaw["costUsd"] !== void 0 && (typeof totalsRaw["costUsd"] !== "number" || !Number.isFinite(totalsRaw["costUsd"]) || totalsRaw["costUsd"] < 0)) errors.push("totals.costUsd must be a non-negative number when present.");
@@ -6561,11 +4232,11 @@ function parseAttempt(value, expectedAttempt, runId) {
   };
 }
 async function readFinalReviews(stateDir, runId) {
-  if (!RUN_ID2.test(runId)) return { state: "missing", attempts: [], invalid: [] };
-  const dir = join27(stateDir, "supervisor");
+  if (!RUN_ID.test(runId)) return { state: "missing", attempts: [], invalid: [] };
+  const dir = join20(stateDir, "supervisor");
   let names;
   try {
-    names = (await readdir6(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && name.endsWith(".json")).sort();
+    names = (await readdir4(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && name.endsWith(".json")).sort();
   } catch {
     return { state: "missing", attempts: [], invalid: [] };
   }
@@ -6580,7 +4251,7 @@ async function readFinalReviews(stateDir, runId) {
     }
     let text4;
     try {
-      const info = await readFile25(join27(dir, name), "utf8");
+      const info = await readFile18(join20(dir, name), "utf8");
       text4 = info;
     } catch {
       invalid2.push({ file: name, errors: ["The review record could not be read."] });
@@ -6608,26 +4279,223 @@ async function readFinalReviews(stateDir, runId) {
   return { state: attempts.length > 0 ? "ok" : "missing", attempts, invalid: invalid2 };
 }
 
+// src/feedback.ts
+import { appendFile as appendFile3, lstat as lstat2, mkdir as mkdir16, readFile as readFile19, readdir as readdir5, realpath } from "node:fs/promises";
+import { join as join21, relative as relative2, sep } from "node:path";
+var FEEDBACK_SCHEMA = "notched.feedback/1";
+var FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review"];
+var FEEDBACK_VERDICTS = ["right", "wrong"];
+var MAX_NOTE = 500;
+var MAX_LINES = 2e3;
+var MAX_FILE_BYTES = 2 * 1024 * 1024;
+var RUN_ID2 = /^[A-Za-z0-9_-]{1,128}$/;
+var ISO_UTC2 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+function isRecord6(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isIso(value) {
+  return typeof value === "string" && ISO_UTC2.test(value) && Number.isFinite(Date.parse(value));
+}
+function feedbackKey(answer) {
+  const item = answer.attempt !== null ? `attempt:${answer.attempt}` : `event:${answer.eventReceivedAt ?? ""}`;
+  return `${answer.kind}|${item}|${answer.rule ?? answer.requirementId ?? ""}`;
+}
+function view2(value) {
+  if (!isRecord6(value)) return { answer: null, error: "The line is not a JSON object." };
+  if (value["schema"] !== FEEDBACK_SCHEMA) return { answer: null, error: `schema must be '${FEEDBACK_SCHEMA}'.` };
+  if (typeof value["runId"] !== "string" || !RUN_ID2.test(value["runId"])) return { answer: null, error: "runId is not a valid run id." };
+  const kind = value["kind"];
+  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review." };
+  const verdict = value["verdict"];
+  if (verdict !== "right" && verdict !== "wrong") return { answer: null, error: "verdict must be right or wrong." };
+  if (!isIso(value["at"])) return { answer: null, error: "at must be an ISO UTC timestamp." };
+  const note = value["note"];
+  if (note !== void 0 && (typeof note !== "string" || note.length > MAX_NOTE)) return { answer: null, error: `note must be a string of at most ${MAX_NOTE} characters when present.` };
+  const attempt = value["attempt"];
+  const eventReceivedAt = value["eventReceivedAt"];
+  const rule = value["rule"];
+  const requirementId = value["requirementId"];
+  const live = kind === "live-block" || kind === "live-nudge";
+  if (live) {
+    if (!isIso(eventReceivedAt)) return { answer: null, error: "A live intervention needs eventReceivedAt (ISO UTC)." };
+    if (typeof rule !== "string" || rule.trim().length === 0 || rule.length > 200) return { answer: null, error: "A live intervention needs a non-empty rule (200 characters or fewer)." };
+    if (attempt !== void 0 || requirementId !== void 0) return { answer: null, error: "A live intervention does not carry an attempt or requirementId." };
+  } else {
+    if (!Number.isSafeInteger(attempt) || attempt < 1) return { answer: null, error: "A Stop-gate or final-review answer needs a positive integer attempt." };
+    if (eventReceivedAt !== void 0 || rule !== void 0) return { answer: null, error: "A Stop-gate or final-review answer does not carry eventReceivedAt or rule." };
+    if (kind === "final-review" && (typeof requirementId !== "string" || requirementId.trim().length === 0 || requirementId.length > 200)) {
+      return { answer: null, error: "A final-review answer needs a non-empty requirementId (200 characters or fewer)." };
+    }
+    if (kind === "gate-block" && requirementId !== void 0) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
+  }
+  const answer = {
+    key: "",
+    runId: value["runId"],
+    kind,
+    verdict,
+    note: typeof note === "string" && note.trim().length > 0 ? note.trim() : null,
+    at: value["at"],
+    attempt: live ? null : attempt,
+    eventReceivedAt: live ? eventReceivedAt : null,
+    rule: live ? rule : null,
+    requirementId: kind === "final-review" ? requirementId : null
+  };
+  answer.key = feedbackKey(answer);
+  return { answer, error: "" };
+}
+async function readFeedback(projectRoot) {
+  const invalid2 = [];
+  const latest = /* @__PURE__ */ new Map();
+  let dir;
+  try {
+    dir = join21(await realpath(projectRoot), ".notched", "feedback");
+  } catch {
+    return { answers: [], invalid: invalid2 };
+  }
+  let names;
+  try {
+    names = (await readdir5(dir)).filter((name) => name.endsWith(".jsonl")).sort();
+  } catch {
+    return { answers: [], invalid: invalid2 };
+  }
+  for (const name of names) {
+    const runId = name.slice(0, -".jsonl".length);
+    if (!RUN_ID2.test(runId)) {
+      invalid2.push({ file: name, line: 0, error: "The file name is not a run id." });
+      continue;
+    }
+    let text4;
+    try {
+      const info = await lstat2(join21(dir, name));
+      if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_FILE_BYTES) {
+        invalid2.push({ file: name, line: 0, error: "The feedback file is not a regular file of a readable size." });
+        continue;
+      }
+      text4 = await readFile19(join21(dir, name), "utf8");
+    } catch {
+      invalid2.push({ file: name, line: 0, error: "The feedback file could not be read." });
+      continue;
+    }
+    text4.split("\n").slice(0, MAX_LINES).forEach((line, index) => {
+      if (line.trim().length === 0) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        invalid2.push({ file: name, line: index + 1, error: "The line is not valid JSON." });
+        return;
+      }
+      const result2 = view2(parsed);
+      if (result2.answer === null) {
+        invalid2.push({ file: name, line: index + 1, error: result2.error });
+        return;
+      }
+      if (result2.answer.runId !== runId) {
+        invalid2.push({ file: name, line: index + 1, error: "runId does not match the file name." });
+        return;
+      }
+      latest.set(result2.answer.key, result2.answer);
+    });
+  }
+  return { answers: [...latest.values()].sort((left, right) => Date.parse(right.at) - Date.parse(left.at)), invalid: invalid2 };
+}
+async function readRunFeedback(projectRoot, runId) {
+  const all = await readFeedback(projectRoot);
+  return { answers: all.answers.filter((answer) => answer.runId === runId), invalid: all.invalid.filter((item) => item.file === `${runId}.jsonl`) };
+}
+async function appendFeedback(projectRoot, input) {
+  if (!RUN_ID2.test(input.runId)) throw new Error("runId is not a valid run id.");
+  if (!FEEDBACK_KINDS.includes(input.kind)) throw new Error("kind is not a valid intervention kind.");
+  if (!FEEDBACK_VERDICTS.includes(input.verdict)) throw new Error("verdict must be right or wrong.");
+  const note = typeof input.note === "string" ? input.note.trim() : "";
+  if (note.length > MAX_NOTE) throw new Error(`The note is longer than ${MAX_NOTE} characters.`);
+  const live = input.kind === "live-block" || input.kind === "live-nudge";
+  if (live) {
+    if (!isIso(input.eventReceivedAt)) throw new Error("A live intervention needs eventReceivedAt (ISO UTC).");
+    if (typeof input.rule !== "string" || input.rule.trim().length === 0 || input.rule.length > 200) throw new Error("A live intervention needs a rule (200 characters or fewer).");
+  } else {
+    if (!Number.isSafeInteger(input.attempt) || input.attempt < 1) throw new Error("A Stop-gate or final-review answer needs a positive integer attempt.");
+    if (input.kind === "final-review" && (typeof input.requirementId !== "string" || input.requirementId.trim().length === 0 || input.requirementId.length > 200)) {
+      throw new Error("A final-review answer needs a requirementId.");
+    }
+  }
+  const answer = {
+    key: "",
+    runId: input.runId,
+    kind: input.kind,
+    verdict: input.verdict,
+    note: note.length > 0 ? note : null,
+    at: (/* @__PURE__ */ new Date()).toISOString(),
+    attempt: live ? null : input.attempt,
+    eventReceivedAt: live ? input.eventReceivedAt : null,
+    rule: live ? input.rule : null,
+    requirementId: input.kind === "final-review" ? input.requirementId : null
+  };
+  answer.key = feedbackKey(answer);
+  const root = await realpath(projectRoot);
+  const notched = join21(root, ".notched");
+  const existing = await lstat2(notched).catch(() => void 0);
+  if (existing?.isSymbolicLink()) throw new Error(".notched is a symlink; refusing to write feedback through it.");
+  if (existing && !existing.isDirectory()) throw new Error(".notched is not a directory; refusing to write feedback.");
+  const dir = join21(notched, "feedback");
+  await mkdir16(dir, { recursive: true });
+  const dirReal = await realpath(dir);
+  const rel = relative2(root, dirReal);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith(sep)) throw new Error("The feedback directory resolves outside the project root.");
+  const file = join21(dirReal, `${input.runId}.jsonl`);
+  const fileInfo = await lstat2(file).catch(() => void 0);
+  if (fileInfo?.isSymbolicLink()) throw new Error("The feedback file is a symlink; refusing to write through it.");
+  if (fileInfo && !fileInfo.isFile()) throw new Error("The feedback file is not a regular file.");
+  if (fileInfo && fileInfo.size > MAX_FILE_BYTES) throw new Error("The feedback file is too large to append to safely.");
+  const line = `${JSON.stringify({
+    schema: FEEDBACK_SCHEMA,
+    runId: answer.runId,
+    kind: answer.kind,
+    verdict: answer.verdict,
+    ...answer.note !== null ? { note: answer.note } : {},
+    at: answer.at,
+    ...answer.attempt !== null ? { attempt: answer.attempt } : {},
+    ...answer.eventReceivedAt !== null ? { eventReceivedAt: answer.eventReceivedAt } : {},
+    ...answer.rule !== null ? { rule: answer.rule } : {},
+    ...answer.requirementId !== null ? { requirementId: answer.requirementId } : {}
+  })}
+`;
+  await appendFile3(file, line, "utf8");
+  return answer;
+}
+function feedbackSummary(answers, windowStart) {
+  const inWindow = answers.filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
+  const byKind = FEEDBACK_KINDS.map((kind) => {
+    const items = inWindow.filter((answer) => answer.kind === kind);
+    return { kind, answered: items.length, wrong: items.filter((answer) => answer.verdict === "wrong").length };
+  }).filter((row) => row.answered > 0);
+  return {
+    answered: inWindow.length,
+    wrong: inWindow.filter((answer) => answer.verdict === "wrong").length,
+    byKind
+  };
+}
+
 // src/runDetail.ts
 var RUN_ID3 = /^[A-Za-z0-9_-]{1,128}$/;
 var VERDICTS = /* @__PURE__ */ new Set(["PASS", "FAIL", "UNKNOWN", "SKIPPED"]);
 async function resolveStateDir(projectRoot) {
-  const rootReal = await realpath4(projectRoot);
-  const stateDir = join28(rootReal, ".notched", "claude-code");
-  const stateReal = await realpath4(stateDir);
-  if (!within2(rootReal, stateReal)) throw new Error("The Claude Code state directory resolves outside the project root.");
+  const rootReal = await realpath2(projectRoot);
+  const stateDir = join22(rootReal, ".notched", "claude-code");
+  const stateReal = await realpath2(stateDir);
+  if (!within(rootReal, stateReal)) throw new Error("The Claude Code state directory resolves outside the project root.");
   return stateReal;
 }
-function within2(base, target) {
+function within(base, target) {
   const pathFromBase = relative3(base, target);
-  return pathFromBase === "" || !pathFromBase.startsWith(`..${sep3}`) && pathFromBase !== ".." && !isAbsolute2(pathFromBase);
+  return pathFromBase === "" || !pathFromBase.startsWith(`..${sep2}`) && pathFromBase !== ".." && !isAbsolute2(pathFromBase);
 }
-function isRecord12(value) {
+function isRecord7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readGate(value) {
   if (value === void 0) return { gate: null, errors: [] };
-  if (!isRecord12(value)) return { gate: null, errors: ["The run's gate field is not an object; nothing is shown from it."] };
+  if (!isRecord7(value)) return { gate: null, errors: ["The run's gate field is not an object; nothing is shown from it."] };
   const errors = [];
   const blocks = value["blocks"];
   if (!Number.isSafeInteger(blocks) || blocks < 0) errors.push("gate.blocks must be a non-negative integer.");
@@ -6652,11 +4520,11 @@ function readGate(value) {
   };
 }
 function readSetup(value) {
-  if (!isRecord12(value)) return null;
-  const profile = isRecord12(value["profile"]) ? value["profile"] : void 0;
+  if (!isRecord7(value)) return null;
+  const profile = isRecord7(value["profile"]) ? value["profile"] : void 0;
   const requirements = value["requirements"];
   const finalReviewRaw = value["finalReview"];
-  const blockOn = isRecord12(finalReviewRaw) ? finalReviewRaw["blockOn"] : void 0;
+  const blockOn = isRecord7(finalReviewRaw) ? finalReviewRaw["blockOn"] : void 0;
   return {
     profile: profile && typeof profile["profileId"] === "string" && typeof profile["version"] === "string" && typeof profile["intensityId"] === "string" ? {
       profileId: profile["profileId"],
@@ -6678,12 +4546,12 @@ async function receiptNames(dir) {
   const { mtimeMs } = await stat2(dir);
   const cached = receiptListings.get(dir);
   if (cached && cached.mtimeMs === mtimeMs) return cached.names;
-  const names = await readdir7(dir);
+  const names = await readdir6(dir);
   receiptListings.set(dir, { mtimeMs, names });
   return names;
 }
 async function readAttempts(stateDir, runId) {
-  const dir = join28(stateDir, "receipts");
+  const dir = join22(stateDir, "receipts");
   let names;
   try {
     names = (await receiptNames(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && RECEIPT_ATTEMPT.test(name)).sort();
@@ -6697,10 +4565,10 @@ async function readAttempts(stateDir, runId) {
     if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
     let verdict = null;
     try {
-      const text4 = await readFile26(join28(dir, name), "utf8");
+      const text4 = await readFile20(join22(dir, name), "utf8");
       const parsed = JSON.parse(text4);
-      const receipt = isRecord12(parsed) && isRecord12(parsed["receipt"]) ? parsed["receipt"] : void 0;
-      const gate = receipt && isRecord12(receipt["gate"]) ? receipt["gate"] : void 0;
+      const receipt = isRecord7(parsed) && isRecord7(parsed["receipt"]) ? parsed["receipt"] : void 0;
+      const gate = receipt && isRecord7(receipt["gate"]) ? receipt["gate"] : void 0;
       const value = gate ? gate["verdict"] : void 0;
       if (value === "PASS" || value === "FAIL" || value === "UNKNOWN" || value === "SKIPPED") verdict = value;
     } catch {
@@ -6718,12 +4586,12 @@ async function readAttempts(stateDir, runId) {
 }
 async function resolveReceiptFile(projectRoot, receiptPath) {
   const stateDir = await resolveStateDir(projectRoot);
-  const absolute = resolve9(projectRoot, receiptPath);
-  if (!within2(stateDir, absolute)) throw new Error("The recorded receipt path resolves outside the Claude Code state directory.");
+  const absolute = resolve8(projectRoot, receiptPath);
+  if (!within(stateDir, absolute)) throw new Error("The recorded receipt path resolves outside the Claude Code state directory.");
   if (!absolute.endsWith(".receipt.json")) throw new Error("The recorded receipt path is not a .receipt.json file.");
   try {
-    const real = await realpath4(absolute);
-    if (!within2(stateDir, real)) throw new Error("The recorded receipt path resolves outside the Claude Code state directory.");
+    const real = await realpath2(absolute);
+    if (!within(stateDir, real)) throw new Error("The recorded receipt path resolves outside the Claude Code state directory.");
     return { absolute: real, exists: true };
   } catch (error) {
     if (error.code === "ENOENT") return { absolute, exists: false };
@@ -6747,7 +4615,7 @@ async function verifyEnvelopeNow(content) {
   } catch {
     return { verification: { valid: false, reason: "The receipt file is not valid JSON." }, envelope: null, checks: [] };
   }
-  if (isRecord12(parsed) && parsed["format"] === "notched.receipt/2") {
+  if (isRecord7(parsed) && parsed["format"] === "notched.receipt/2") {
     const checks2 = readReceiptChecks(parsed["receipt"]);
     const result2 = await verifyReceiptV2(parsed);
     return {
@@ -6756,7 +4624,7 @@ async function verifyEnvelopeNow(content) {
       checks: checks2
     };
   }
-  if (!isRecord12(parsed) || !isRecord12(parsed["receipt"]) || !isRecord12(parsed["integrity"])) {
+  if (!isRecord7(parsed) || !isRecord7(parsed["receipt"]) || !isRecord7(parsed["integrity"])) {
     return { verification: { valid: false, reason: "The receipt file is not a receipt envelope." }, envelope: null, checks: [] };
   }
   const envelope = parsed;
@@ -6772,10 +4640,10 @@ function isModelJudgment(summary, evidenceRefs = []) {
   return summary.startsWith("Model judgment") || summary.startsWith("Evaluator '") || evidenceRefs.some((ref) => ref.includes("/claude-code/evaluators/"));
 }
 function readReceiptChecks(receipt) {
-  if (!isRecord12(receipt) || !Array.isArray(receipt["verification"])) return [];
+  if (!isRecord7(receipt) || !Array.isArray(receipt["verification"])) return [];
   const checks = [];
   for (const entry of receipt["verification"]) {
-    if (!isRecord12(entry) || typeof entry["id"] !== "string") continue;
+    if (!isRecord7(entry) || typeof entry["id"] !== "string") continue;
     const status2 = entry["status"];
     if (status2 !== "PASS" && status2 !== "FAIL" && status2 !== "UNKNOWN") continue;
     const summary = typeof entry["summary"] === "string" ? entry["summary"] : "";
@@ -6783,7 +4651,7 @@ function readReceiptChecks(receipt) {
     checks.push({ id: entry["id"], status: status2, summary, ...judgment ? { judgment: true } : {} });
   }
   for (const entry of Array.isArray(receipt["evaluators"]) ? receipt["evaluators"] : []) {
-    if (!isRecord12(entry) || typeof entry["id"] !== "string" || !isRecord12(entry["result"])) continue;
+    if (!isRecord7(entry) || typeof entry["id"] !== "string" || !isRecord7(entry["result"])) continue;
     const result2 = entry["result"];
     const status2 = result2["status"];
     if (status2 !== "PASS" && status2 !== "FAIL" && status2 !== "UNKNOWN") continue;
@@ -6795,23 +4663,23 @@ function readReceiptChecks(receipt) {
   return checks;
 }
 var ABANDONED_AFTER_MS = 6 * 60 * 60 * 1e3;
-function lastActivity(run2) {
-  const times = [run2.startedAt];
-  if (Array.isArray(run2.continuedAt)) {
-    for (const item of run2.continuedAt) if (typeof item === "string") times.push(item);
+function lastActivity(run4) {
+  const times = [run4.startedAt];
+  if (Array.isArray(run4.continuedAt)) {
+    for (const item of run4.continuedAt) if (typeof item === "string") times.push(item);
   }
-  if (Array.isArray(run2.messages)) {
-    for (const item of run2.messages) if (isRecord12(item) && typeof item.at === "string") times.push(item.at);
+  if (Array.isArray(run4.messages)) {
+    for (const item of run4.messages) if (isRecord7(item) && typeof item.at === "string") times.push(item.at);
   }
   return Math.max(...times.map((time2) => Date.parse(time2)).filter((value) => Number.isFinite(value)));
 }
 async function readRunDetail(projectRoot, runId) {
   if (!RUN_ID3.test(runId)) throw new Error("runId is not a valid run id.");
   const stateDir = await resolveStateDir(projectRoot);
-  const run2 = await new RunStore(stateDir).loadRun(runId);
-  if (!run2) throw new Error(`No run '${runId}' was found in this project's Claude Code state.`);
+  const run4 = await new RunStore(stateDir).loadRun(runId);
+  if (!run4) throw new Error(`No run '${runId}' was found in this project's Claude Code state.`);
   const council = await readCouncilRecord(stateDir, runId);
-  const requirements = Array.isArray(run2.requirements) ? run2.requirements.map((item) => ({ id: item.id, description: item.description })) : [];
+  const requirements = Array.isArray(run4.requirements) ? run4.requirements.map((item) => ({ id: item.id, description: item.description })) : [];
   const report = await readRequirementReport(stateDir, runId, requirements);
   const reported = new Map(report.state === "ok" ? report.results.map((result2) => [result2.requirementId, result2]) : []);
   const reportRows = requirements.map((requirement) => {
@@ -6825,7 +4693,7 @@ async function readRunDetail(projectRoot, runId) {
       reportedByAgent: false
     };
   });
-  const { gate, errors: gateErrors } = readGate(run2.gate);
+  const { gate, errors: gateErrors } = readGate(run4.gate);
   let receipt = null;
   if (gate?.receiptPath) {
     try {
@@ -6833,7 +4701,7 @@ async function readRunDetail(projectRoot, runId) {
       let verification = null;
       let checks = [];
       if (resolved.exists) {
-        const content = await readFile26(resolved.absolute, "utf8");
+        const content = await readFile20(resolved.absolute, "utf8");
         const verified = await verifyEnvelope(content);
         verification = verified.verification;
         checks = verified.checks;
@@ -6843,27 +4711,27 @@ async function readRunDetail(projectRoot, runId) {
       receipt = { path: gate.receiptPath, exists: false, verification: { valid: false, reason: error instanceof Error ? error.message : String(error) }, checks: [] };
     }
   }
-  const endedAt = typeof run2.endedAt === "string" ? run2.endedAt : null;
+  const endedAt = typeof run4.endedAt === "string" ? run4.endedAt : null;
   const end = endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
   const [attempts, finalReview, feedback] = await Promise.all([
-    readAttempts(stateDir, run2.runId),
-    readFinalReviews(stateDir, run2.runId),
-    readRunFeedback(projectRoot, run2.runId)
+    readAttempts(stateDir, run4.runId),
+    readFinalReviews(stateDir, run4.runId),
+    readRunFeedback(projectRoot, run4.runId)
   ]);
   return {
-    runId: run2.runId,
-    flowId: run2.flowId,
-    sessionId: run2.sessionId,
-    status: run2.status,
-    startedAt: run2.startedAt,
+    runId: run4.runId,
+    flowId: run4.flowId,
+    sessionId: run4.sessionId,
+    status: run4.status,
+    startedAt: run4.startedAt,
     endedAt,
-    endReason: typeof run2.endReason === "string" ? run2.endReason : null,
-    durationMs: Math.max(0, Date.parse(end) - Date.parse(run2.startedAt)),
-    prompt: { sha256: run2.prompt.sha256, length: run2.prompt.length, shortHash: `${run2.prompt.sha256.slice(0, 19)}\u2026` },
+    endReason: typeof run4.endReason === "string" ? run4.endReason : null,
+    durationMs: Math.max(0, Date.parse(end) - Date.parse(run4.startedAt)),
+    prompt: { sha256: run4.prompt.sha256, length: run4.prompt.length, shortHash: `${run4.prompt.sha256.slice(0, 19)}\u2026` },
     requirements,
-    planProblem: typeof run2.planProblem === "string" ? run2.planProblem : null,
-    setup: readSetup(run2.setup),
-    setupProblem: typeof run2.setupProblem === "string" && run2.setupProblem.trim().length > 0 ? run2.setupProblem : null,
+    planProblem: typeof run4.planProblem === "string" ? run4.planProblem : null,
+    setup: readSetup(run4.setup),
+    setupProblem: typeof run4.setupProblem === "string" && run4.setupProblem.trim().length > 0 ? run4.setupProblem : null,
     council,
     report,
     reportRows,
@@ -6873,947 +4741,66 @@ async function readRunDetail(projectRoot, runId) {
     attempts,
     finalReview,
     feedback,
-    continuedAt: Array.isArray(run2.continuedAt) ? run2.continuedAt.filter((item) => typeof item === "string") : [],
-    abandoned: run2.status === "active" && Date.now() - lastActivity(run2) > ABANDONED_AFTER_MS,
-    messages: Array.isArray(run2.messages) ? run2.messages.flatMap((item) => isRecord12(item) && typeof item.at === "string" ? [{ at: item.at, added: Array.isArray(item.requirementIds) ? item.requirementIds.length : 0 }] : []) : []
+    continuedAt: Array.isArray(run4.continuedAt) ? run4.continuedAt.filter((item) => typeof item === "string") : [],
+    abandoned: run4.status === "active" && Date.now() - lastActivity(run4) > ABANDONED_AFTER_MS,
+    messages: Array.isArray(run4.messages) ? run4.messages.flatMap((item) => isRecord7(item) && typeof item.at === "string" ? [{ at: item.at, added: Array.isArray(item.requirementIds) ? item.requirementIds.length : 0 }] : []) : []
   };
 }
 async function readReceiptFile(projectRoot, receiptPath) {
   const resolved = await resolveReceiptFile(projectRoot, receiptPath);
   if (!resolved.exists) throw new Error("The recorded receipt file does not exist.");
-  const content = await readFile26(resolved.absolute, "utf8");
+  const content = await readFile20(resolved.absolute, "utf8");
   const verified = await verifyEnvelope(content);
   return { path: receiptPath, content, verification: verified.verification, checks: verified.checks };
 }
 
-// src/usage.ts
-import { readFile as readFile28, readdir as readdir9 } from "node:fs/promises";
-import { join as join30 } from "node:path";
-
-// src/profileModelCalls.ts
-import { readdir as readdir8, readFile as readFile27 } from "node:fs/promises";
-import { join as join29 } from "node:path";
-var SAFE = /^[A-Za-z0-9_.-]+$/;
-async function readProfileModelCalls(stateDir, runId) {
-  const result2 = { calls: [], cancelledLooks: 0, invalid: [] };
-  if (!SAFE.test(runId)) return result2;
-  const evaluators = join29(stateDir, "evaluators");
-  for (const name of (await readdir8(evaluators).catch(() => [])).filter((file) => file.startsWith(`${runId}.attempt-`) && file.endsWith(".json"))) {
-    try {
-      const value = JSON.parse(await readFile27(join29(evaluators, name), "utf8"));
-      const call2 = callFrom("evaluator", value);
-      if (call2) result2.calls.push(call2);
-    } catch {
-      result2.invalid.push(`evaluators/${name}`);
-    }
-  }
-  const looks = await readFile27(join29(stateDir, "supervisor-model", `${runId}.jsonl`), "utf8").catch(() => "");
-  for (const [index, line] of looks.split(/\r?\n/).entries()) {
-    if (!line.trim()) continue;
-    try {
-      const value = JSON.parse(line);
-      if (value.ok !== true) {
-        if (typeof value.reason === "string" && value.reason.includes("cancelled")) result2.cancelledLooks += 1;
-        continue;
-      }
-      const call2 = callFrom("look", value);
-      if (call2) result2.calls.push(call2);
-    } catch {
-      result2.invalid.push(`supervisor-model/${runId}.jsonl line ${index + 1}`);
-    }
-  }
-  return result2;
-}
-function callFrom(kind, value) {
-  const usage = value.usage;
-  if (!usage || !count(usage.inputTokens) || !count(usage.outputTokens)) return void 0;
-  const costUsd = typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd) && usage.costUsd >= 0 ? usage.costUsd : void 0;
-  return {
-    kind,
-    block: typeof value.block === "string" ? value.block : "unknown",
-    providerId: typeof value.provider === "string" ? value.provider : "unknown",
-    answeredModelId: typeof value.model === "string" ? value.model : "unknown",
-    inputTokens: usage.inputTokens,
-    outputTokens: usage.outputTokens,
-    ...costUsd !== void 0 ? { costUsd } : {}
-  };
-}
-function count(value) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-// src/usage.ts
-function newBucket() {
-  return { calls: 0, triageCalls: 0, councilCalls: 0, reviewCalls: 0, inputTokens: 0, outputTokens: 0, reportedCost: 0, callsWithCost: 0, callsWithoutCost: 0, runIds: /* @__PURE__ */ new Set() };
-}
-function addCall(bucket, call2) {
-  bucket.calls += 1;
-  if (call2.role === "triage") bucket.triageCalls += 1;
-  else if (call2.role === "review") bucket.reviewCalls += 1;
-  else bucket.councilCalls += 1;
-  bucket.inputTokens += call2.inputTokens;
-  bucket.outputTokens += call2.outputTokens;
-  bucket.runIds.add(call2.runId);
-  if (call2.costUsd === void 0) bucket.callsWithoutCost += 1;
-  else {
-    bucket.callsWithCost += 1;
-    bucket.reportedCost += call2.costUsd;
-  }
-}
-function bucketRow(key2, provider, model, bucket) {
-  return {
-    key: key2,
-    provider,
-    model,
-    calls: bucket.calls,
-    triageCalls: bucket.triageCalls,
-    councilCalls: bucket.councilCalls,
-    reviewCalls: bucket.reviewCalls,
-    inputTokens: bucket.inputTokens,
-    outputTokens: bucket.outputTokens,
-    totalTokens: bucket.inputTokens + bucket.outputTokens,
-    reportedCostUsd: bucket.callsWithCost > 0 ? roundCost(bucket.reportedCost) : null,
-    callsWithReportedCost: bucket.callsWithCost,
-    callsWithoutReportedCost: bucket.callsWithoutCost,
-    runIds: [...bucket.runIds].sort()
-  };
-}
-function roundCost(value) {
-  return Math.round(value * 1e12) / 1e12;
-}
-function isRecord13(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isNumber(value) {
-  return typeof value === "number" && Number.isFinite(value);
-}
-function isoOrNull(value) {
-  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
-}
-function billingOf(call2) {
-  if (!isRecord13(call2)) return { kind: "unknown", planShare: null, label: "unrecognized" };
-  const billing = call2["billing"];
-  if (billing === void 0 || billing === "own-key") return { kind: "user-paid", planShare: null, label: typeof billing === "string" ? billing : "own-key (predates hosted)" };
-  if (billing === "hosted") return { kind: "hosted", planShare: null, label: "hosted" };
-  if (typeof billing === "string") return { kind: "unknown", planShare: null, label: billing };
-  if (isRecord13(billing)) {
-    const path = billing["path"] ?? billing["kind"];
-    const planShare = isNumber(billing["planShare"]) ? billing["planShare"] : null;
-    if (path === "hosted") return { kind: "hosted", planShare, label: "hosted" };
-    if (path === "own-key") return { kind: "user-paid", planShare: null, label: String(path) };
-  }
-  return { kind: "unknown", planShare: null, label: "unrecognized billing" };
-}
-function windowFor(period, now) {
-  if (period === "all") return { start: null, label: "All recorded runs" };
-  if (period === "7d") return { start: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1e3), label: "Last 7 days" };
-  const start = new Date(now.getTime());
-  start.setHours(0, 0, 0, 0);
-  return { start, label: "Today (local time)" };
-}
-var DETAIL_READS_AT_ONCE = 16;
-async function readDetails(projectRoot, runs) {
-  const results = new Array(runs.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < runs.length) {
-      const index = next++;
-      try {
-        results[index] = { detail: await readRunDetail(projectRoot, runs[index].runId) };
-      } catch (error) {
-        results[index] = { error };
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(DETAIL_READS_AT_ONCE, runs.length) }, worker));
-  return results;
-}
-async function listRuns(stateDir) {
-  const invalid2 = [];
-  let files;
-  try {
-    files = (await readdir9(join30(stateDir, "runs"))).filter((file) => file.endsWith(".json")).sort();
-  } catch {
-    return { runs: [], invalid: invalid2 };
-  }
-  const runs = [];
-  for (const file of files) {
-    const text4 = await readFile28(join30(stateDir, "runs", file), "utf8").catch(() => void 0);
-    if (text4 === void 0) {
-      invalid2.push({ file, error: "the run file could not be read" });
-      continue;
-    }
-    let parsed;
-    try {
-      parsed = JSON.parse(text4);
-    } catch {
-      invalid2.push({ file, error: "the run file is not valid JSON" });
-      continue;
-    }
-    const expectedId = file.slice(0, -".json".length);
-    if (!isRecord13(parsed) || parsed["schema"] !== RUN_SCHEMA || parsed["runId"] !== expectedId) {
-      invalid2.push({ file, error: "the run file is not a valid run record" });
-      continue;
-    }
-    const startedAt = isoOrNull(parsed["startedAt"]);
-    if (!startedAt) {
-      invalid2.push({ file, error: "the run record has no valid startedAt" });
-      continue;
-    }
-    runs.push({ runId: expectedId, startedAt, file });
-  }
-  return { runs, invalid: invalid2 };
-}
-async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Date()) {
-  const generatedAt = now.toISOString();
-  const windowInfo = windowFor(period, now);
-  const windowStart = windowInfo.start ? windowInfo.start.toISOString() : null;
-  const notes = [
-    "Tokens and costs are provider-reported. For a call paid with the user's own key, the cost is the user's own provider bill.",
-    "A hosted call is Notched's cost, so no provider cost or exact token count is shown for it; hosted usage is a share of the plan allowance. Money and plan share are never added into one total.",
-    'Unreported costs are counted and shown as "not reported"; they are never treated as $0 or added to a total.',
-    `Requirement results are the builder's own reports, labelled "reported by the agent". Waivers (OUT_OF_SCOPE) are the agent's unverified claims, never a pass.`,
-    "Check results come from receipts written by Notched's Stop gate: Notched ran those checks itself. PASS means the configured checks passed when Notched ran them, not that the task was done.",
-    "Supervisor's model calls (its final review, a Profile's evaluators at the stop, and looks when a rule flagged the run) are recorded without a billing field; they are counted as calls paid on your own key, with tokens and cost when reported. A look cancelled at its time limit has no recorded usage, but the provider may still have charged for it; such runs count as having an incomplete cost.",
-    "The Was Notched right? counts come only from answers you gave on this machine. They are stored locally and never sent anywhere; no rate is shown until at least one intervention is answered.",
-    "Notched has not measured whether planned requirements or the agent's reports were correct."
+// src/library.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { dirname as dirname9, join as join23 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var HERE = dirname9(fileURLToPath3(import.meta.url));
+function builtInLibraryDir2() {
+  const candidates = [
+    join23(HERE, "..", "library"),
+    join23(HERE, "..", "..", "..", "packages", "profiles", "library")
   ];
-  let stateDir;
-  try {
-    stateDir = await resolveStateDir(projectRoot);
-  } catch (error) {
+  return candidates.find((path) => existsSync4(path));
+}
+function listedLibrary() {
+  const builtInDir = builtInLibraryDir2();
+  return builtInDir ? listLibrary({ builtInDir }) : listLibrary();
+}
+function editionForSelection(selection, entries) {
+  const entry = entries.find((item) => item.profileId === selection.profileId && item.version === selection.version);
+  const edition = entry?.intensities.find((intensity) => intensity.id === selection.intensityId);
+  if (!entry || !edition) {
     return {
-      available: false,
-      reason: `No readable Claude Code state for this project: ${error instanceof Error ? error.message : String(error)}`,
-      generatedAt,
-      period,
-      periodLabel: windowInfo.label,
-      windowStart,
-      windowEnd: generatedAt,
-      stateLocation: join30(".notched", "claude-code"),
-      totals: { runs: 0, runsInPeriod: 0, firstRunAt: null, lastRunAt: null },
-      money: emptyMoney(),
-      planning: { byStatus: [], triage: [], triageSkippedCouncil: 0, triageRuns: 0, triageShare: 0, runsWithoutTriage: 0, skipReasons: [] },
-      gate: { byVerdict: [], blocks: { total: 0, runsWithBlocks: 0, maxBlocks: 0, histogram: [] }, gateFailed: { runs: 0, runIds: [] }, failingChecks: [], receiptsWithoutVerification: 0, invalidReceipts: [] },
-      requirements: { plannedTotal: 0, runsWithRequirements: 0, reported: { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 }, notReported: 0, waivers: { total: 0, runs: 0, runIds: [] }, passWithWaivers: { runs: 0, runIds: [] }, perRun: [] },
-      timeline: [],
-      reviews: { attempts: 0, runs: 0, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, callsWithReportedCost: 0, callsWithoutReportedCost: 0, reportedCostUsd: null, runIds: [] },
-      feedback: { answered: 0, wrong: 0, byKind: [] },
-      invalid: { runs: [], council: [], reports: [], feedback: [] },
-      notes
+      profileId: selection.profileId,
+      version: selection.version,
+      intensityId: selection.intensityId,
+      editionId: `${selection.profileId}@${selection.version}/${selection.intensityId}`,
+      editionName: `${selection.profileId} ${selection.version} \xB7 ${selection.intensityId}`,
+      found: false
     };
   }
-  const listing = await listRuns(stateDir);
-  const allRuns = listing.runs;
-  const inPeriod = allRuns.filter((run2) => windowInfo.start === null || Date.parse(run2.startedAt) >= windowInfo.start.getTime());
-  const inPeriodIds = new Set(inPeriod.map((run2) => run2.runId));
-  const providerBuckets = /* @__PURE__ */ new Map();
-  const modelBuckets = /* @__PURE__ */ new Map();
-  const userPaid = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCost: 0, callsWithCost: 0, callsWithoutCost: 0 };
-  const hosted = { calls: 0, withPlanShare: 0, withoutPlanShare: 0, planShares: [], callList: [] };
-  const unknownBilling = { calls: 0, callList: [] };
-  const runsWithIncompleteCost = /* @__PURE__ */ new Set();
-  const statusBuckets = /* @__PURE__ */ new Map();
-  const triageBuckets = /* @__PURE__ */ new Map();
-  const skipReasons = /* @__PURE__ */ new Map();
-  const verdictBuckets = /* @__PURE__ */ new Map();
-  const blockHistogram = /* @__PURE__ */ new Map();
-  const gateFailed = /* @__PURE__ */ new Set();
-  const failingChecks = /* @__PURE__ */ new Map();
-  let receiptsWithoutVerification = 0;
-  const invalidReceipts = [];
-  let plannedTotal = 0;
-  let runsWithRequirements = 0;
-  const reported = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
-  let notReported = 0;
-  const waiverRuns = /* @__PURE__ */ new Set();
-  const passWithWaivers = /* @__PURE__ */ new Set();
-  let waiverTotal = 0;
-  const invalidCouncil = [];
-  const invalidReports = [];
-  const perRunRequirements = [];
-  const triageRunCount = { ran: 0 };
-  const runTimes = new Map(inPeriod.map((run2) => [run2.runId, run2.startedAt]));
-  const timelineBuckets = /* @__PURE__ */ new Map();
-  const reviewUsage = { attempts: 0, runs: 0, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, callsWithReportedCost: 0, callsWithoutReportedCost: 0, reportedCostUsd: null, runIds: [] };
-  const reviewRunIds = /* @__PURE__ */ new Set();
-  let reviewReportedCost = 0;
-  const allFeedback = await readFeedback(projectRoot);
-  const feedback = feedbackSummary(allFeedback.answers, windowInfo.start ? windowInfo.start.getTime() : null);
-  function timelineFor(runId, call2) {
-    const startedAt = runTimes.get(runId);
-    if (!startedAt) return;
-    const key2 = period === "today" ? startedAt.slice(0, 13) : startedAt.slice(0, 10);
-    const label = period === "today" ? `${key2.slice(11, 13)}:00` : key2;
-    const bucket = timelineBuckets.get(key2) ?? { key: key2, label, calls: 0, tokens: 0, reportedCostUsd: 0, unreportedCalls: 0, hostedCalls: 0, unknownBillingCalls: 0, runIds: [] };
-    if (call2.hosted) bucket.hostedCalls += 1;
-    else if (call2.unknown) bucket.unknownBillingCalls += 1;
-    else {
-      bucket.calls += 1;
-      bucket.tokens += call2.tokens;
-      if (call2.costUsd === void 0) bucket.unreportedCalls += 1;
-      else bucket.reportedCostUsd = (bucket.reportedCostUsd ?? 0) + call2.costUsd;
-    }
-    if (!bucket.runIds.includes(runId)) bucket.runIds.push(runId);
-    timelineBuckets.set(key2, bucket);
-  }
-  const receiptFiles = await readdir9(join30(stateDir, "receipts")).catch(() => []);
-  const receiptsByRun = /* @__PURE__ */ new Map();
-  for (const file of receiptFiles) {
-    if (!file.endsWith(".receipt.json")) continue;
-    const runId = file.split(".attempt-")[0] ?? "";
-    if (!runId) continue;
-    const list = receiptsByRun.get(runId) ?? [];
-    list.push(file);
-    receiptsByRun.set(runId, list);
-  }
-  const inPeriodDetails = await readDetails(projectRoot, inPeriod);
-  for (const [index, run2] of inPeriod.entries()) {
-    const read = inPeriodDetails[index];
-    if ("error" in read) {
-      const error = read.error;
-      listing.invalid.push({ file: run2.file, error: `the run detail could not be read: ${error instanceof Error ? error.message : String(error)}` });
-      continue;
-    }
-    const detail = read.detail;
-    const councilStatus = detail.council.state === "ok" ? detail.council.record.status : detail.council.state === "missing" ? "none" : detail.council.state;
-    const statusSet = statusBuckets.get(councilStatus) ?? /* @__PURE__ */ new Set();
-    statusSet.add(run2.runId);
-    statusBuckets.set(councilStatus, statusSet);
-    if (detail.council.state === "invalid") invalidCouncil.push({ runId: run2.runId, errors: detail.council.errors });
-    if (detail.council.state === "ok") {
-      const record6 = detail.council.record;
-      addCouncilCalls(record6, run2.runId);
-      addTriage(record6, run2.runId);
-      if (record6.status === "SKIPPED" || record6.status === "UNKNOWN") {
-        const reasons = record6.reasons.length > 0 ? record6.reasons : ["No reason was recorded."];
-        for (const reason of reasons) {
-          const set = skipReasons.get(reason) ?? /* @__PURE__ */ new Set();
-          set.add(run2.runId);
-          skipReasons.set(reason, set);
-        }
-      }
-    }
-    const verdict = detail.gate?.lastVerdict ?? "none";
-    const verdictSet = verdictBuckets.get(verdict) ?? /* @__PURE__ */ new Set();
-    verdictSet.add(run2.runId);
-    verdictBuckets.set(verdict, verdictSet);
-    if (detail.gate) {
-      const bucket = blockHistogram.get(detail.gate.blocks) ?? /* @__PURE__ */ new Set();
-      bucket.add(run2.runId);
-      blockHistogram.set(detail.gate.blocks, bucket);
-      if (detail.gate.lastVerdict === "PASS" && detail.reportRows.some((row) => row.status === "OUT_OF_SCOPE")) passWithWaivers.add(run2.runId);
-    }
-    if (detail.endReason === "gate-failed") gateFailed.add(run2.runId);
-    for (const attempt of detail.finalReview.attempts) addReviewCalls(attempt, run2.runId);
-    const profileCalls = await readProfileModelCalls(stateDir, run2.runId);
-    for (const call2 of profileCalls.calls) addSupervisorCall(call2, run2.runId);
-    if (profileCalls.cancelledLooks > 0) runsWithIncompleteCost.add(run2.runId);
-    plannedTotal += detail.requirements.length;
-    if (detail.requirements.length > 0) runsWithRequirements += 1;
-    const runResults = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
-    let runWaivers = 0;
-    for (const row of detail.reportRows) {
-      runResults[row.status] += 1;
-      if (row.reportedByAgent) reported[row.status] += 1;
-      else notReported += 1;
-      if (row.status === "OUT_OF_SCOPE") {
-        runWaivers += 1;
-        waiverTotal += 1;
-        waiverRuns.add(run2.runId);
-      }
-    }
-    if (detail.report.state === "invalid") invalidReports.push({ runId: run2.runId, errors: detail.report.errors });
-    perRunRequirements.push({
-      runId: run2.runId,
-      planned: detail.requirements.length,
-      reportState: detail.report.state,
-      results: runResults,
-      waivers: runWaivers,
-      gateVerdict: detail.gate?.lastVerdict ?? null,
-      passWithWaivers: detail.gate?.lastVerdict === "PASS" && runWaivers > 0
-    });
-  }
-  for (const [runId, files] of receiptsByRun) {
-    if (!inPeriodIds.has(runId)) continue;
-    for (const file of files) {
-      let content;
-      try {
-        const resolved = await resolveReceiptFile(projectRoot, join30(".notched", "claude-code", "receipts", file));
-        if (!resolved.exists) {
-          invalidReceipts.push({ runId, file, reason: "the receipt file is missing" });
-          continue;
-        }
-        content = await readFile28(resolved.absolute, "utf8");
-      } catch (error) {
-        invalidReceipts.push({ runId, file, reason: error instanceof Error ? error.message : String(error) });
-        continue;
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(content);
-      } catch {
-        invalidReceipts.push({ runId, file, reason: "the receipt is not valid JSON" });
-        continue;
-      }
-      const receipt = isRecord13(parsed) && isRecord13(parsed["receipt"]) ? parsed["receipt"] : void 0;
-      const verification = isRecord13(receipt) ? receipt["verification"] : void 0;
-      if (!Array.isArray(verification)) {
-        receiptsWithoutVerification += 1;
-        continue;
-      }
-      for (const entry of verification) {
-        if (!isRecord13(entry) || typeof entry["id"] !== "string" || entry["status"] !== "FAIL") continue;
-        const current = failingChecks.get(entry["id"]) ?? { failures: 0, runIds: /* @__PURE__ */ new Set() };
-        current.failures += 1;
-        current.runIds.add(runId);
-        failingChecks.set(entry["id"], current);
-      }
-    }
-  }
-  const byProvider = [...providerBuckets.entries()].map(([provider, bucket]) => bucketRow(provider, provider, null, bucket)).sort((left, right) => right.calls - left.calls || left.provider.localeCompare(right.provider));
-  const byModel = [...modelBuckets.entries()].map(([key2, bucket]) => {
-    const [provider = "", model = ""] = key2.split("::");
-    return bucketRow(key2, provider, model || null, bucket);
-  }).sort((left, right) => right.calls - left.calls || left.key.localeCompare(right.key));
-  const runsInPeriodCount = inPeriod.length;
   return {
-    available: true,
-    generatedAt,
-    period,
-    periodLabel: windowInfo.label,
-    windowStart,
-    windowEnd: generatedAt,
-    stateLocation: join30(".notched", "claude-code"),
-    totals: {
-      runs: allRuns.length,
-      runsInPeriod: runsInPeriodCount,
-      firstRunAt: allRuns.length > 0 ? allRuns[0].startedAt : null,
-      lastRunAt: allRuns.length > 0 ? allRuns[allRuns.length - 1].startedAt : null
-    },
-    money: {
-      userPaid: {
-        calls: userPaid.calls,
-        inputTokens: userPaid.inputTokens,
-        outputTokens: userPaid.outputTokens,
-        totalTokens: userPaid.totalTokens,
-        reportedCostUsd: userPaid.callsWithCost > 0 ? roundCost(userPaid.reportedCost) : null,
-        callsWithReportedCost: userPaid.callsWithCost,
-        callsWithoutReportedCost: userPaid.callsWithoutCost
-      },
-      hosted,
-      unknownBilling,
-      runsWithIncompleteCost: runsWithIncompleteCost.size,
-      shareOfRunsWithIncompleteCost: runsInPeriodCount > 0 ? runsWithIncompleteCost.size / runsInPeriodCount : 0,
-      byProvider,
-      byModel
-    },
-    planning: {
-      byStatus: [...statusBuckets.entries()].map(([status2, set]) => ({ status: status2, runs: set.size, runIds: [...set].sort() })).sort((left, right) => right.runs - left.runs || left.status.localeCompare(right.status)),
-      triage: [...triageBuckets.entries()].map(([status2, value]) => ({
-        status: status2,
-        runs: value.runIds.size,
-        probabilities: value.probabilities,
-        thresholds: value.thresholds,
-        providers: [...value.providers],
-        models: [...value.models],
-        totalTokens: value.tokens,
-        costReportedRuns: value.costReported,
-        costNotReportedRuns: value.costNotReported,
-        runIds: [...value.runIds].sort()
-      })).sort((left, right) => right.runs - left.runs || left.status.localeCompare(right.status)),
-      triageSkippedCouncil: triageBuckets.get("NO_CHANGE_REQUESTED")?.runIds.size ?? 0,
-      triageRuns: triageRunCount.ran,
-      triageShare: runsInPeriodCount > 0 ? triageRunCount.ran / runsInPeriodCount : 0,
-      runsWithoutTriage: Math.max(0, runsInPeriodCount - triageRunCount.ran),
-      skipReasons: [...skipReasons.entries()].map(([reason, set]) => ({ reason, count: set.size, runIds: [...set].sort() })).sort((left, right) => right.count - left.count || left.reason.localeCompare(right.reason))
-    },
-    gate: {
-      byVerdict: [...verdictBuckets.entries()].map(([verdict, set]) => ({ verdict, runs: set.size, runIds: [...set].sort() })).sort((left, right) => right.runs - left.runs || left.verdict.localeCompare(right.verdict)),
-      blocks: {
-        total: [...blockHistogram.entries()].reduce((total, [blocks, set]) => total + blocks * set.size, 0),
-        runsWithBlocks: [...blockHistogram.entries()].filter(([blocks]) => blocks > 0).reduce((total, [, set]) => total + set.size, 0),
-        maxBlocks: blockHistogram.size > 0 ? Math.max(...blockHistogram.keys()) : 0,
-        histogram: [...blockHistogram.entries()].map(([blocks, set]) => ({ blocks, runs: set.size })).sort((left, right) => left.blocks - right.blocks)
-      },
-      gateFailed: { runs: gateFailed.size, runIds: [...gateFailed].sort() },
-      failingChecks: [...failingChecks.entries()].map(([checkId, value]) => ({ checkId, failures: value.failures, runs: value.runIds.size, runIds: [...value.runIds].sort() })).sort((left, right) => right.failures - left.failures || left.checkId.localeCompare(right.checkId)),
-      receiptsWithoutVerification,
-      invalidReceipts
-    },
-    requirements: {
-      plannedTotal,
-      runsWithRequirements,
-      reported,
-      notReported,
-      waivers: { total: waiverTotal, runs: waiverRuns.size, runIds: [...waiverRuns].sort() },
-      passWithWaivers: { runs: passWithWaivers.size, runIds: [...passWithWaivers].sort() },
-      perRun: perRunRequirements.sort((left, right) => left.runId.localeCompare(right.runId))
-    },
-    timeline: [...timelineBuckets.values()].sort((left, right) => left.key.localeCompare(right.key)).map((bucket) => ({ ...bucket, reportedCostUsd: bucket.calls > bucket.unreportedCalls ? roundCost(bucket.reportedCostUsd ?? 0) : null })),
-    reviews: { ...reviewUsage, runIds: [...reviewRunIds].sort() },
-    feedback,
-    invalid: { runs: listing.invalid, council: invalidCouncil, reports: invalidReports, feedback: allFeedback.invalid },
-    notes
-  };
-  function addReviewCalls(attempt, runId) {
-    reviewUsage.attempts += 1;
-    reviewRunIds.add(runId);
-    for (const call2 of attempt.calls) addSupervisorCall(call2, runId);
-  }
-  function addSupervisorCall(call2, runId) {
-    {
-      const costUsd = call2.costUsd ?? void 0;
-      const inputTokens = call2.inputTokens;
-      const outputTokens = call2.outputTokens;
-      reviewUsage.calls += 1;
-      reviewUsage.inputTokens += inputTokens;
-      reviewUsage.outputTokens += outputTokens;
-      reviewUsage.totalTokens += inputTokens + outputTokens;
-      userPaid.calls += 1;
-      userPaid.inputTokens += inputTokens;
-      userPaid.outputTokens += outputTokens;
-      userPaid.totalTokens += inputTokens + outputTokens;
-      if (costUsd === void 0) {
-        reviewUsage.callsWithoutReportedCost += 1;
-        userPaid.callsWithoutCost += 1;
-        runsWithIncompleteCost.add(runId);
-      } else {
-        reviewUsage.callsWithReportedCost += 1;
-        reviewReportedCost += costUsd;
-        userPaid.callsWithCost += 1;
-        userPaid.reportedCost += costUsd;
-      }
-      timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
-      const providerId = call2.providerId;
-      const modelId = call2.answeredModelId;
-      addBucket(providerBuckets, providerId);
-      addBucket(modelBuckets, `${providerId}::${modelId}`);
-      addCall(providerBuckets.get(providerId), { role: "review", inputTokens, outputTokens, costUsd, runId });
-      addCall(modelBuckets.get(`${providerId}::${modelId}`), { role: "review", inputTokens, outputTokens, costUsd, runId });
-    }
-    reviewUsage.reportedCostUsd = reviewUsage.callsWithReportedCost > 0 ? roundCost(reviewReportedCost) : null;
-  }
-  function addCouncilCalls(record6, runId) {
-    for (const call2 of record6.calls) {
-      const billing = billingOf(call2);
-      const providerId = typeof call2.providerId === "string" ? call2.providerId : "unknown";
-      const modelId = typeof call2.answeredModelId === "string" && call2.answeredModelId.length > 0 ? call2.answeredModelId : String(call2.configuredModelId ?? "unknown");
-      if (billing.kind === "hosted") {
-        hosted.calls += 1;
-        if (billing.planShare !== null) {
-          hosted.withPlanShare += 1;
-          hosted.planShares.push(billing.planShare);
-        } else hosted.withoutPlanShare += 1;
-        hosted.callList.push({ runId, memberId: String(call2.memberId), role: "council", providerId, modelId, planShare: billing.planShare });
-        timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: true, unknown: false });
-        continue;
-      }
-      if (billing.kind === "unknown") {
-        unknownBilling.calls += 1;
-        unknownBilling.callList.push({ runId, memberId: String(call2.memberId), role: "council", providerId, modelId, billing: billing.label });
-        timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: false, unknown: true });
-        continue;
-      }
-      const costUsd = isNumber(call2.costUsd) ? call2.costUsd : void 0;
-      const inputTokens = isNumber(call2.inputTokens) ? call2.inputTokens : 0;
-      const outputTokens = isNumber(call2.outputTokens) ? call2.outputTokens : 0;
-      timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
-      userPaid.calls += 1;
-      userPaid.inputTokens += inputTokens;
-      userPaid.outputTokens += outputTokens;
-      userPaid.totalTokens += inputTokens + outputTokens;
-      if (costUsd === void 0) userPaid.callsWithoutCost += 1;
-      else {
-        userPaid.callsWithCost += 1;
-        userPaid.reportedCost += costUsd;
-      }
-      if (costUsd === void 0) runsWithIncompleteCost.add(runId);
-      addBucket(providerBuckets, providerId);
-      addBucket(modelBuckets, `${providerId}::${modelId}`);
-      addCall(providerBuckets.get(providerId), { role: "council", inputTokens, outputTokens, costUsd, runId });
-      addCall(modelBuckets.get(`${providerId}::${modelId}`), { role: "council", inputTokens, outputTokens, costUsd, runId });
-    }
-  }
-  function addTriage(record6, runId) {
-    const triage = record6.triage;
-    if (!isRecord13(triage) || typeof triage["status"] !== "string") return;
-    triageRunCount.ran += 1;
-    const status2 = triage["status"];
-    const value = triageBuckets.get(status2) ?? { probabilities: [], thresholds: [], providers: /* @__PURE__ */ new Set(), models: /* @__PURE__ */ new Set(), tokens: 0, costReported: 0, costNotReported: 0, runIds: /* @__PURE__ */ new Set() };
-    if (isNumber(triage["probability"])) value.probabilities.push(triage["probability"]);
-    if (isNumber(triage["threshold"])) value.thresholds.push(triage["threshold"]);
-    if (typeof triage["providerId"] === "string") value.providers.add(triage["providerId"]);
-    const modelId = typeof triage["answeredModelId"] === "string" ? triage["answeredModelId"] : typeof triage["configuredModelId"] === "string" ? triage["configuredModelId"] : void 0;
-    if (modelId) value.models.add(modelId);
-    const inputTokens = isNumber(triage["inputTokens"]) ? triage["inputTokens"] : 0;
-    const outputTokens = isNumber(triage["outputTokens"]) ? triage["outputTokens"] : 0;
-    value.tokens += inputTokens + outputTokens;
-    value.runIds.add(runId);
-    triageBuckets.set(status2, value);
-    const called = typeof triage["answeredModelId"] === "string" || inputTokens + outputTokens > 0 || isNumber(triage["costUsd"]);
-    if (!called) return;
-    const billing = billingOf(triage);
-    if (billing.kind === "hosted") {
-      hosted.calls += 1;
-      if (billing.planShare !== null) {
-        hosted.withPlanShare += 1;
-        hosted.planShares.push(billing.planShare);
-      } else hosted.withoutPlanShare += 1;
-      hosted.callList.push({ runId, memberId: "triage", role: "triage", providerId: typeof triage["providerId"] === "string" ? triage["providerId"] : "unknown", modelId: modelId ?? "unknown", planShare: billing.planShare });
-      timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: true, unknown: false });
-      return;
-    }
-    if (billing.kind === "unknown") {
-      unknownBilling.calls += 1;
-      unknownBilling.callList.push({ runId, memberId: "triage", role: "triage", providerId: "unknown", modelId: modelId ?? "unknown", billing: billing.label });
-      timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: false, unknown: true });
-      return;
-    }
-    const costUsd = isNumber(triage["costUsd"]) ? triage["costUsd"] : void 0;
-    timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
-    if (costUsd === void 0) value.costNotReported += 1;
-    else value.costReported += 1;
-    userPaid.calls += 1;
-    userPaid.inputTokens += inputTokens;
-    userPaid.outputTokens += outputTokens;
-    userPaid.totalTokens += inputTokens + outputTokens;
-    if (costUsd === void 0) userPaid.callsWithoutCost += 1;
-    else {
-      userPaid.callsWithCost += 1;
-      userPaid.reportedCost += costUsd;
-    }
-    if (costUsd === void 0) runsWithIncompleteCost.add(runId);
-    const providerId = typeof triage["providerId"] === "string" ? triage["providerId"] : "unknown";
-    const triageModel = modelId ?? "unknown";
-    addBucket(providerBuckets, providerId);
-    addBucket(modelBuckets, `${providerId}::${triageModel}`);
-    addCall(providerBuckets.get(providerId), { role: "triage", inputTokens, outputTokens, costUsd, runId });
-    addCall(modelBuckets.get(`${providerId}::${triageModel}`), { role: "triage", inputTokens, outputTokens, costUsd, runId });
-  }
-  function addBucket(buckets, key2) {
-    if (!buckets.has(key2)) buckets.set(key2, newBucket());
-  }
-}
-function emptyMoney() {
-  return {
-    userPaid: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCostUsd: null, callsWithReportedCost: 0, callsWithoutReportedCost: 0 },
-    hosted: { calls: 0, withPlanShare: 0, withoutPlanShare: 0, planShares: [], callList: [] },
-    unknownBilling: { calls: 0, callList: [] },
-    runsWithIncompleteCost: 0,
-    shareOfRunsWithIncompleteCost: 0,
-    byProvider: [],
-    byModel: []
+    profileId: entry.profileId,
+    version: entry.version,
+    intensityId: edition.id,
+    editionId: edition.editionId,
+    editionName: edition.editionName,
+    found: true
   };
 }
-async function readRunSummaries(projectRoot) {
-  let stateDir;
-  try {
-    stateDir = await resolveStateDir(projectRoot);
-  } catch {
-    return { runs: [], invalid: [] };
-  }
-  const listing = await listRuns(stateDir);
-  const library = await listedLibrary();
-  const runs = [];
-  const details = await readDetails(projectRoot, listing.runs);
-  for (const [index, file] of listing.runs.entries()) {
-    try {
-      const read = details[index];
-      if ("error" in read) throw read.error;
-      const detail = read.detail;
-      const councilStatus = detail.council.state === "ok" ? detail.council.record.status : detail.council.state === "missing" ? "none" : detail.council.state;
-      const reported = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
-      for (const row of detail.reportRows) reported[row.status] += 1;
-      const waivers = reported.OUT_OF_SCOPE;
-      const costUsd = detail.council.state === "ok" && isNumber(detail.council.record.totals.costUsd) ? detail.council.record.totals.costUsd : null;
-      const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries) : null;
-      runs.push({
-        runId: file.runId,
-        startedAt: file.startedAt,
-        endedAt: detail.endedAt,
-        status: detail.status,
-        endReason: detail.endReason,
-        durationMs: detail.durationMs,
-        gateVerdict: detail.gate?.lastVerdict ?? null,
-        blocks: detail.gate?.blocks ?? null,
-        councilStatus,
-        planned: detail.requirements.length,
-        reported,
-        waivers,
-        passWithWaivers: detail.gate?.lastVerdict === "PASS" && waivers > 0,
-        costUsd,
-        costReported: costUsd !== null,
-        receiptPath: detail.receipt?.path ?? null,
-        receiptValid: detail.receipt?.exists ? detail.receipt.verification?.valid ?? null : null,
-        planProblem: detail.planProblem,
-        promptLength: detail.prompt.length,
-        edition: edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null,
-        setupProblem: detail.setupProblem,
-        advisory: detail.setup?.requirements === "advisory",
-        gateRepeats: detail.gate?.repeats ?? null
-      });
-    } catch (error) {
-      listing.invalid.push({ file: file.file, error: `the run summary could not be built: ${error instanceof Error ? error.message : String(error)}` });
-    }
-  }
-  runs.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt));
-  return { runs, invalid: listing.invalid };
-}
-
-// src/home.ts
-var HOME_PERIODS = ["today", "7d", "30d", "all"];
-var MAX_PROJECTS = 50;
-var MAX_DETAIL_READS_PER_PROJECT = 60;
-var MAX_COUNCIL_READS_PER_PROJECT = 400;
-var MAX_CAUGHT_ITEMS = 25;
-var BLOCK_RULE_WORDS = {
-  "notched-state": "tried to change Notched's own records or settings",
-  "skip-verification": "tried to skip verification hooks",
-  "check-changed": "tried to change what Notched checks"
-};
-var homeRoutes = async (url, method, _request, response, helpers) => {
-  if (url.pathname !== "/api/home") return false;
-  if (method !== "GET") helpers.fail(405, "Method not allowed.");
-  const requested = url.searchParams.get("period") ?? "7d";
-  if (!HOME_PERIODS.includes(requested)) helpers.fail(400, "period must be today, 7d, 30d, or all.");
-  helpers.sendJson(response, 200, await readHome(helpers.projectRoot, requested));
-  return true;
-};
-function homeWindow(period, now) {
-  if (period === "all") return { start: null, label: "All recorded runs" };
-  if (period === "7d") return { start: new Date(now.getTime() - 7 * 864e5), label: "Last 7 days" };
-  if (period === "30d") return { start: new Date(now.getTime() - 30 * 864e5), label: "Last 30 days" };
-  const start = new Date(now.getTime());
-  start.setHours(0, 0, 0, 0);
-  return { start, label: "Today" };
-}
-async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Date()) {
-  const window = homeWindow(period, now);
-  const startMs = window.start ? window.start.getTime() : null;
-  const inWindow = (iso) => {
-    if (!iso) return false;
-    const time2 = Date.parse(iso);
-    return Number.isFinite(time2) && (startMs === null || time2 >= startMs);
-  };
-  const notes = [];
-  const editionSummary2 = await readEditionSummary(desktopProjectRoot).catch((error) => {
-    notes.push(`The Profile in use could not be read: ${message(error)}`);
-    return null;
-  });
-  const seen = await readSeenProjects().catch((error) => {
-    notes.push(`The list of projects could not be read: ${message(error)}`);
-    return [];
-  });
-  const roots = /* @__PURE__ */ new Map();
-  for (const item of seen) roots.set(key(item.path), { path: item.path, lastRunAt: item.lastRunAt });
-  if (!roots.has(key(desktopProjectRoot)) && existsSync5(join31(desktopProjectRoot, ".notched", "claude-code"))) {
-    roots.set(key(desktopProjectRoot), { path: desktopProjectRoot, lastRunAt: null });
-  }
-  let projects = [...roots.values()].filter((item) => existsSync5(item.path));
-  if (projects.length > MAX_PROJECTS) {
-    notes.push(`Only the ${MAX_PROJECTS} most recent projects are counted.`);
-    projects = projects.sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? "")).slice(0, MAX_PROJECTS);
-  }
-  const totals = { tasks: 0, checked: 0, passed: 0, failed: 0, notSure: 0, notChecked: 0 };
-  const caughtItems = [];
-  let caughtCount = 0;
-  let answered = 0;
-  let wrong = 0;
-  let userPaid = null;
-  let callsWithCost = 0;
-  let callsWithoutCost = 0;
-  const councilSeconds = [];
-  const projectRows = [];
-  const usagePeriod = period === "today" || period === "7d" ? period : "all";
-  const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
-  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now))])));
-  for (const [projectIndex, project] of projects.entries()) {
-    const name = basename2(project.path) || project.path;
-    const [summaryRead, usageRead] = reads[projectIndex];
-    let runs = [];
-    try {
-      if ("error" in summaryRead) throw summaryRead.error;
-      const read = summaryRead.value;
-      runs = read.runs;
-      if (read.invalid.length) notes.push(`${name}: ${read.invalid.length} run record(s) could not be read and are left out.`);
-    } catch (error) {
-      notes.push(`${name}: runs could not be read (${message(error)}).`);
-    }
-    const periodRuns = runs.filter((run2) => inWindow(run2.startedAt));
-    for (const run2 of periodRuns) {
-      totals.tasks += 1;
-      const gated = run2.receiptPath !== null && (run2.gateVerdict === "PASS" || run2.gateVerdict === "FAIL" || run2.gateVerdict === "UNKNOWN");
-      if (!gated) {
-        totals.notChecked += 1;
-        continue;
-      }
-      totals.checked += 1;
-      if (run2.gateVerdict === "PASS") totals.passed += 1;
-      else if (run2.gateVerdict === "FAIL") totals.failed += 1;
-      else totals.notSure += 1;
-    }
-    let usage = null;
-    if ("error" in usageRead) notes.push(`${name}: usage could not be read (${message(usageRead.error)}).`);
-    else usage = usageRead.value;
-    const failingByRun = /* @__PURE__ */ new Map();
-    if (usage && usage.available) {
-      for (const check of usage.gate.failingChecks) {
-        for (const runId of check.runIds) failingByRun.set(runId, [...failingByRun.get(runId) ?? [], check.checkId]);
-      }
-      if (period === "30d") {
-        const firstDay = window.start ? window.start.toISOString().slice(0, 10) : "";
-        for (const bucket of usage.timeline) {
-          if (bucket.key < firstDay) continue;
-          if (bucket.reportedCostUsd !== null && bucket.reportedCostUsd > 0) userPaid = (userPaid ?? 0) + bucket.reportedCostUsd;
-          callsWithoutCost += bucket.unreportedCalls;
-          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls - bucket.hostedCalls - bucket.unknownBillingCalls);
-        }
-      } else {
-        const paid = usage.money.userPaid;
-        if (paid.reportedCostUsd !== null) userPaid = (userPaid ?? 0) + paid.reportedCostUsd;
-        callsWithCost += paid.callsWithReportedCost;
-        callsWithoutCost += paid.callsWithoutReportedCost;
-      }
-    } else if (usage && !usage.available && usage.reason) {
-      notes.push(`${name}: ${usage.reason}`);
-    }
-    const blockedRuns = periodRuns.filter((run2) => (run2.blocks ?? 0) > 0);
-    if (blockedRuns.length > MAX_DETAIL_READS_PER_PROJECT) notes.push(`${name}: only the ${MAX_DETAIL_READS_PER_PROJECT} most recent blocked runs are described.`);
-    for (const run2 of blockedRuns) {
-      caughtCount += run2.blocks ?? 0;
-    }
-    for (const run2 of blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT)) {
-      let what = "The agent was stopped before it could finish.";
-      try {
-        const detail = await readRunDetail(project.path, run2.runId);
-        what = describeBlock(detail, failingByRun.get(run2.runId) ?? []);
-      } catch (error) {
-        notes.push(`${name}: run ${run2.runId.slice(0, 8)} could not be described (${message(error)}).`);
-      }
-      caughtItems.push({ project: project.path, projectName: name, runId: run2.runId, when: run2.endedAt ?? run2.startedAt, what, attempts: run2.blocks ?? 0, kind: "stop-blocked" });
-    }
-    try {
-      const root = await findProjectRoot(project.path);
-      if (key(root) === key(project.path)) {
-        const live = await loadLiveRuns(project.path);
-        for (const session of live.sessions) {
-          for (const liveRun of session.runs) {
-            for (const event of liveRun.events) {
-              if (event.supervisor?.action !== "block" || !inWindow(event.receivedAt)) continue;
-              caughtCount += 1;
-              const words = BLOCK_RULE_WORDS[event.supervisor.rule] ?? "tried an action Supervisor does not allow";
-              caughtItems.push({ project: project.path, projectName: name, runId: liveRun.runId, when: event.receivedAt, what: `Supervisor stopped an action: the agent ${words}.`, attempts: 1, kind: "action-blocked" });
-            }
-          }
-        }
-      }
-    } catch (error) {
-      notes.push(`${name}: live events could not be read (${message(error)}).`);
-    }
-    try {
-      const read = await readFeedback(project.path);
-      const summary = feedbackSummary(read.answers, startMs);
-      answered += summary.answered;
-      wrong += summary.wrong;
-    } catch (error) {
-      notes.push(`${name}: your feedback could not be read (${message(error)}).`);
-    }
-    try {
-      const stateDir = await resolveStateDir(project.path);
-      for (const run2 of periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT)) {
-        const text4 = await readFile29(join31(stateDir, "council", `${run2.runId}.json`), "utf8").catch(() => void 0);
-        if (text4 === void 0) continue;
-        try {
-          const record6 = JSON.parse(text4);
-          const duration = record6.totals?.durationMs;
-          const planned = Array.isArray(record6.calls) && record6.calls.length > 0;
-          if (planned && typeof duration === "number" && Number.isFinite(duration) && duration >= 0) councilSeconds.push(duration / 1e3);
-        } catch {
-        }
-      }
-    } catch {
-    }
-    const projectEdition = await readEditionSummary(project.path).catch(() => null);
-    projectRows.push({
-      name,
-      path: project.path,
-      lastRunAt: runs[0]?.startedAt ?? project.lastRunAt,
-      editionName: projectEdition?.state === "ok" ? projectEdition.editionName : null,
-      source: projectEdition?.source ?? null,
-      lastVerdict: runs[0]?.gateVerdict ?? null
-    });
-  }
-  caughtItems.sort((a, b) => b.when.localeCompare(a.when));
-  projectRows.sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? ""));
-  if (period === "30d") notes.push("For the last 30 days, model cost is counted by whole UTC days.");
-  return {
-    period,
-    periodLabel: window.label,
-    windowStart: window.start ? window.start.toISOString() : null,
-    generatedAt: now.toISOString(),
-    edition: {
-      state: editionSummary2?.state ?? "none",
-      editionName: editionSummary2?.editionName ?? null,
-      source: editionSummary2?.source ?? null,
-      where: editionSummary2?.where ?? null
-    },
-    totals,
-    caught: { count: caughtCount, items: caughtItems.slice(0, MAX_CAUGHT_ITEMS) },
-    feedback: answered > 0 ? { answered, wrong } : null,
-    cost: {
-      userPaidUsd: userPaid === null ? null : Number(userPaid.toFixed(6)),
-      callsWithCost,
-      callsWithoutCost,
-      councilMedianSeconds: median(councilSeconds),
-      councilRuns: councilSeconds.length
-    },
-    projects: projectRows,
-    notes
-  };
-}
-function describeBlock(detail, failingChecks) {
-  const parts = [];
-  const checks = [.../* @__PURE__ */ new Set([...failingChecks, ...(detail.receipt?.checks ?? []).filter((check) => check.status !== "PASS").map((check) => check.id)])];
-  if (checks.length) parts.push(`checks failed (${checks.join(", ")})`);
-  const findings = detail.finalReview.attempts.flatMap((attempt) => attempt.findings);
-  const contradicted = findings.filter((finding) => finding.status === "CONTRADICTED").length;
-  const unverified = findings.filter((finding) => finding.status === "UNVERIFIED").length;
-  if (contradicted) parts.push(`${contradicted} claim${contradicted === 1 ? "" : "s"} contradicted by the evidence`);
-  if (unverified && detail.finalReview.attempts.some((attempt) => attempt.blockOn === "unverified")) parts.push(`${unverified} claim${unverified === 1 ? "" : "s"} not backed by evidence`);
-  const unaccounted = detail.reportRows.filter((row) => row.status !== "PASS" && row.status !== "OUT_OF_SCOPE").length;
-  if (!parts.length && detail.requirements.length && (detail.report.state !== "ok" || unaccounted > 0)) parts.push("to-dos not accounted for");
-  if (!parts.length) return "The agent was stopped before it could finish.";
-  const text4 = parts.join("; ");
-  return `${text4.charAt(0).toUpperCase()}${text4.slice(1)}.`;
-}
-function median(values) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const value = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-  return Number(value.toFixed(1));
-}
-function key(path) {
-  const value = resolve10(path).replaceAll("\\", "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? value.toLowerCase() : value;
-}
-function message(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// src/receiptsList.ts
-import { readdir as readdir10, stat as stat3 } from "node:fs/promises";
-import { join as join32, resolve as resolve11 } from "node:path";
 
 // src/modelCalls.ts
-import { readFile as readFile30 } from "node:fs/promises";
-var count2 = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+import { readFile as readFile21 } from "node:fs/promises";
+var count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
 var amount = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 var text3 = (value) => typeof value === "string" ? value : "";
-var isRecord14 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+var isRecord8 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 async function readRunModelCalls(projectRoot, receipts) {
-  const view2 = {
+  const view3 = {
     steps: [],
     totals: { calls: 0, inputTokens: 0, outputTokens: 0, ownKeyCostUsd: 0, ownKeyCalls: 0, ownKeyCallsWithoutCost: 0, planCalls: 0, planAllowanceShare: 0, unknownBillingCalls: 0 },
     olderReceipts: 0,
@@ -7824,42 +4811,42 @@ async function readRunModelCalls(projectRoot, receipts) {
     try {
       const resolved = await resolveReceiptFile(projectRoot, path);
       if (!resolved.exists) continue;
-      parsed = JSON.parse(await readFile30(resolved.absolute, "utf8"));
+      parsed = JSON.parse(await readFile21(resolved.absolute, "utf8"));
     } catch {
-      view2.unreadable.push(path);
+      view3.unreadable.push(path);
       continue;
     }
-    if (!isRecord14(parsed) || parsed["format"] !== "notched.receipt/2") {
-      view2.olderReceipts += 1;
+    if (!isRecord8(parsed) || parsed["format"] !== "notched.receipt/2") {
+      view3.olderReceipts += 1;
       continue;
     }
     const verified = await verifyReceiptV2(parsed);
     if (!verified.valid) {
-      view2.unreadable.push(path);
+      view3.unreadable.push(path);
       continue;
     }
     const receipt = parsed["receipt"];
     for (const step of Array.isArray(receipt["steps"]) ? receipt["steps"] : []) {
-      if (!isRecord14(step) || step["kind"] === "step") continue;
+      if (!isRecord8(step) || step["kind"] === "step") continue;
       const calls = [];
       for (const call2 of Array.isArray(step["calls"]) ? step["calls"] : []) {
-        if (!isRecord14(call2)) continue;
-        const billing = isRecord14(call2["billing"]) ? call2["billing"] : {};
+        if (!isRecord8(call2)) continue;
+        const billing = isRecord8(call2["billing"]) ? call2["billing"] : {};
         const kind = billing["kind"] === "own-key" || billing["kind"] === "plan" ? billing["kind"] : "unknown";
         calls.push({
           provider: text3(call2["provider"]),
           model: text3(call2["model"]),
-          inputTokens: count2(call2["inputTokens"]),
-          outputTokens: count2(call2["outputTokens"]),
-          durationMs: count2(call2["durationMs"]),
+          inputTokens: count(call2["inputTokens"]),
+          outputTokens: count(call2["outputTokens"]),
+          durationMs: count(call2["durationMs"]),
           billing: kind,
           costUsd: kind === "own-key" ? amount(billing["costUsd"]) : null,
           allowanceShare: kind === "plan" ? amount(billing["allowanceShare"]) : null
         });
       }
-      view2.steps.push({ attempt, id: text3(step["id"]), kind: text3(step["kind"]), executor: text3(step["executor"]), status: text3(step["status"]), startedAt: text3(step["startedAt"]), calls });
+      view3.steps.push({ attempt, id: text3(step["id"]), kind: text3(step["kind"]), executor: text3(step["executor"]), status: text3(step["status"]), startedAt: text3(step["startedAt"]), calls });
       for (const call2 of calls) {
-        const totals = view2.totals;
+        const totals = view3.totals;
         totals.calls += 1;
         totals.inputTokens += call2.inputTokens ?? 0;
         totals.outputTokens += call2.outputTokens ?? 0;
@@ -7876,8 +4863,8 @@ async function readRunModelCalls(projectRoot, receipts) {
       }
     }
   }
-  view2.steps.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
-  return view2;
+  view3.steps.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  return view3;
 }
 
 // src/receiptsList.ts
@@ -7937,7 +4924,7 @@ async function knownProjects(currentRoot) {
     } catch {
       continue;
     }
-    list.push({ path: resolve11(candidate.path), name: candidate.path.split(/[\\/]/).filter(Boolean).at(-1) ?? candidate.path });
+    list.push({ path: resolve9(candidate.path), name: candidate.path.split(/[\\/]/).filter(Boolean).at(-1) ?? candidate.path });
   }
   return list;
 }
@@ -7965,13 +4952,13 @@ async function listReceiptRows(projects, period) {
     } catch {
       continue;
     }
-    const files = await readdir10(join32(stateDir, "runs")).catch(() => []);
+    const files = await readdir7(join24(stateDir, "runs")).catch(() => []);
     const dated = [];
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
       const runId = file.slice(0, -5);
       if (!RUN_ID4.test(runId)) continue;
-      const info = await stat3(join32(stateDir, "runs", file)).catch(() => null);
+      const info = await stat3(join24(stateDir, "runs", file)).catch(() => null);
       if (info && info.mtimeMs >= since) dated.push({ runId, time: info.mtimeMs });
     }
     dated.sort((a, b) => b.time - a.time);
@@ -8189,15 +5176,3326 @@ function str(value) {
   return typeof value === "string" ? value : value === void 0 || value === null ? "" : String(value);
 }
 
-// src/connections.ts
-import { readFile as readFile32 } from "node:fs/promises";
+// src/projectNotesView.ts
+var PREVIEW_KIND = "project-note-forget";
+var KEEP_KIND = "project-note-keep";
+var KIND_LABEL = { check: "Checks", drift: "Where agents drifted", hotspot: "Where checks keep failing", layout: "Layout", correction: "What you said" };
+async function readProjectNotesView(projectRoot) {
+  const [project, notes] = await Promise.all([identifyProject(projectRoot), readProjectNotes(projectRoot)]);
+  return {
+    project: { path: projectRoot, name: basename2(projectRoot), recognisedBy: project.by },
+    stored: "on this machine only, outside the project; never sent to Notched Hosted to be kept, never in receipts",
+    notes: notes.map((note) => ({ id: note.id, kind: note.kind, kindLabel: KIND_LABEL[note.kind], text: note.text, runs: note.count, firstSeen: note.firstSeen, lastSeen: note.lastSeen, byYou: note.source === "you", suggested: note.suggested === true, shownToModels: noteShownToModels(note) }))
+  };
+}
+async function projectFrom(value, helpers) {
+  if (value === void 0 || value === null || value === "") return helpers.projectRoot;
+  if (typeof value !== "string") throw helpers.fail(400, "project must be a folder path.");
+  const found = await resolveKnownProject(helpers.projectRoot, value);
+  if (!found) throw helpers.fail(400, "project must be one of the projects Notched has run in.");
+  return found;
+}
+var projectNotesRoutes = async (url, method, request, response, helpers) => {
+  if (url.pathname === "/api/project-notes" && method === "GET") {
+    helpers.sendJson(response, 200, await readProjectNotesView(await projectFrom(url.searchParams.get("project"), helpers)));
+    return true;
+  }
+  if (url.pathname === "/api/project-notes/forget/preview" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    const projectRoot = await projectFrom(body?.["project"], helpers);
+    const id = body?.["id"];
+    if (typeof id !== "string") throw helpers.fail(400, "id is required.");
+    const note = (await readProjectNotes(projectRoot)).find((item) => item.id === id);
+    if (!note) throw helpers.fail(404, "That note is no longer there.");
+    helpers.sendJson(response, 200, { token: helpers.previews.remember(PREVIEW_KIND, { projectRoot, id }), text: note.text, change: "Notched forgets this note. Later runs may learn it again if it keeps happening." });
+    return true;
+  }
+  if (url.pathname === "/api/project-notes/keep/preview" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    const projectRoot = await projectFrom(body?.["project"], helpers);
+    const id = body?.["id"];
+    if (typeof id !== "string") throw helpers.fail(400, "id is required.");
+    const note = (await readProjectNotes(projectRoot)).find((item) => item.id === id && item.suggested);
+    if (!note) throw helpers.fail(404, "That suggestion is no longer there.");
+    helpers.sendJson(response, 200, { token: helpers.previews.remember(KEEP_KIND, { projectRoot, id }), text: note.text, change: "Notched keeps this as your rule for this project: the Council and Supervisor read it in every run here." });
+    return true;
+  }
+  if (url.pathname === "/api/project-notes/keep/apply" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    if (body?.["confirm"] !== true || typeof body["token"] !== "string") throw helpers.fail(400, "Keeping a note needs a preview token and confirm:true.");
+    const plan = helpers.previews.take(KEEP_KIND, body["token"]);
+    if (!plan) throw helpers.fail(400, "Unknown, expired, or already used preview token. Preview again.");
+    await keepProjectNote(plan.projectRoot, plan.id);
+    helpers.sendJson(response, 200, await readProjectNotesView(plan.projectRoot));
+    return true;
+  }
+  if (url.pathname === "/api/project-notes/forget/apply" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    if (body?.["confirm"] !== true || typeof body["token"] !== "string") throw helpers.fail(400, "Forgetting a note needs a preview token and confirm:true.");
+    const plan = helpers.previews.take(PREVIEW_KIND, body["token"]);
+    if (!plan) throw helpers.fail(400, "Unknown, expired, or already used preview token. Preview again.");
+    await forgetProjectNote(plan.projectRoot, plan.id);
+    helpers.sendJson(response, 200, await readProjectNotesView(plan.projectRoot));
+    return true;
+  }
+  return false;
+};
+
+// src/server.ts
+import { createServer } from "node:http";
+
+// src/hostedAccount.ts
+import { spawn as spawn2 } from "node:child_process";
+import { createHash as createHash9, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+import { join as join28 } from "node:path";
+
+// ../../packages/models/src/env.ts
+import { readFile as readFile23 } from "node:fs/promises";
+import { join as join25, resolve as resolve10 } from "node:path";
+var PROVIDER_SETTINGS = [
+  "OPENROUTER_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "JEV_API_KEY",
+  "JEV_BASE_URL",
+  "NOTCHED_CUSTOM_API_KEY",
+  "NOTCHED_CUSTOM_BASE_URL",
+  "NOTCHED_HOSTED_TOKEN",
+  "NOTCHED_HOSTED_URL"
+];
+var ALLOWED = new Set(PROVIDER_SETTINGS);
+var SETTING_LINE = new RegExp(`^\\s*(${PROVIDER_SETTINGS.join("|")})\\s*=\\s*(.*?)\\s*$`);
+async function loadProviderEnvironment(projectRoot, environment = process.env) {
+  return (await collectProviderEnvironment(projectRoot, environment)).values;
+}
+async function describeProviderSettings(projectRoot, environment = process.env) {
+  const { sources } = await collectProviderEnvironment(projectRoot, environment);
+  return Object.fromEntries(PROVIDER_SETTINGS.map((name) => [name, sources[name] ?? "missing"]));
+}
+async function collectProviderEnvironment(projectRoot, environment) {
+  const values = {};
+  const sources = {};
+  for (const key2 of ALLOWED) {
+    const value = environment[key2];
+    if (value) {
+      values[key2] = value;
+      sources[key2] = "environment";
+    }
+  }
+  if (!projectRoot) return { values, sources };
+  await readEnvFile(resolve10(projectRoot, ".env.local"), values, sources, "project", "project .env.local");
+  await readEnvFile(join25(notchedHome(environment), ".env.local"), values, sources, "machine", "Notched's per-machine .env.local");
+  return { values, sources };
+}
+async function readEnvFile(path, result2, sources, source, label) {
+  let contents;
+  try {
+    contents = await readFile23(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw new Error(`Could not load provider settings from ${label}.`);
+  }
+  for (const line of contents.split(/\r?\n/)) {
+    const match = SETTING_LINE.exec(line);
+    if (!match) continue;
+    const key2 = match[1];
+    if (result2[key2]) continue;
+    const raw = match[2];
+    const value = raw.length >= 2 && (raw.startsWith('"') && raw.endsWith('"') || raw.startsWith("'") && raw.endsWith("'")) ? raw.slice(1, -1) : raw.replace(/\s+#.*$/, "");
+    if (!value) continue;
+    result2[key2] = value;
+    sources[key2] = source;
+  }
+}
+function isMissing(error) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
+
+// ../../packages/models/src/openrouter.ts
+var OpenRouterProvider = class {
+  constructor(options = {}) {
+    this.options = options;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+  options;
+  id = "openrouter";
+  fetchImpl;
+  async complete(input) {
+    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
+    if (!env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY is not configured.");
+    const response = await requestWithTimeout(this.fetchImpl, `${this.options.baseUrl ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.OPENROUTER_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: input.model,
+        messages: input.messages,
+        max_tokens: input.maxOutputTokens,
+        ...(this.options.routing ?? "latency") === "default" ? {} : { provider: { sort: this.options.routing ?? "latency" } },
+        ...input.jsonSchema ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}
+      })
+    }, input.timeoutMs, input.signal);
+    if (!response.ok) throw providerError("OpenRouter", response.status);
+    const body = await response.json().catch(() => null);
+    if (!isRecord9(body) || !Array.isArray(body.choices) || !isRecord9(body.choices[0]) || !isRecord9(body.choices[0].message) || typeof body.choices[0].message.content !== "string") {
+      throw new Error("OpenRouter returned an invalid completion response.");
+    }
+    if (!isRecord9(body.usage) || !Number.isInteger(body.usage.prompt_tokens) || !Number.isInteger(body.usage.completion_tokens)) {
+      throw new Error("OpenRouter response did not include actual token usage.");
+    }
+    const cost = typeof body.usage.cost === "number" && Number.isFinite(body.usage.cost) ? body.usage.cost : void 0;
+    return {
+      answer: body.choices[0].message.content,
+      usage: { inputTokens: body.usage.prompt_tokens, outputTokens: body.usage.completion_tokens, ...cost !== void 0 ? { costUsd: cost } : {} },
+      modelId: typeof body.model === "string" ? body.model : input.model,
+      providerId: this.id,
+      ...isRecord9(body.choices[0]) && typeof body.choices[0].finish_reason === "string" ? { finishReason: body.choices[0].finish_reason } : {}
+    };
+  }
+};
+async function requestWithTimeout(fetchImpl, url, init, timeoutMs, externalSignal) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
+  timer.unref();
+  const signal = externalSignal ? AbortSignal.any([controller.signal, externalSignal]) : controller.signal;
+  try {
+    return await fetchImpl(url, { ...init, signal });
+  } catch (error) {
+    if (controller.signal.aborted || externalSignal?.aborted) throw new Error("Model provider request timed out.");
+    throw new Error(`Model provider request failed: ${error instanceof Error ? safeMessage(error.message) : "network error"}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function providerError(provider, status2) {
+  return new Error(`${provider} request failed with HTTP ${status2}. Response details were omitted to protect credentials and prompt data.`);
+}
+function safeMessage(message2) {
+  return message2.replace(/https?:\/\/[^\s]+/g, "<url>").slice(0, 180);
+}
+function isRecord9(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/models/src/hosted.ts
+var HOSTED_DEFAULT_URL = "https://api.notched.dev/v1";
+var HOSTED_KINDS = ["fast", "balanced", "strong"];
+var HOSTED_LIMITS = { maxMessages: 64, maxTotalChars: 4e5, maxOutputTokens: 8e3, maxTimeoutMs: 12e4 };
+var PROFILE_ID2 = /^[a-z0-9][a-z0-9._\/-]{0,63}$/;
+var PROFILE_VERSION5 = /^\d{1,4}\.\d{1,4}$/;
+var PROFILE_STEP = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+function hostedProfileField(step) {
+  if (!step || typeof step.profileId !== "string" || typeof step.version !== "string" || typeof step.step !== "string") return void 0;
+  if (!PROFILE_ID2.test(step.profileId) || !PROFILE_VERSION5.test(step.version) || !PROFILE_STEP.test(step.step)) return void 0;
+  return { id: step.profileId, version: step.version, step: step.step };
+}
+function isHostedKind(value) {
+  return typeof value === "string" && HOSTED_KINDS.includes(value);
+}
+var HostedError = class extends Error {
+  constructor(status2, code, message2, periodEndsAt, retryAfterMs) {
+    super(message2);
+    this.status = status2;
+    this.code = code;
+    this.periodEndsAt = periodEndsAt;
+    this.retryAfterMs = retryAfterMs;
+    this.name = "HostedError";
+  }
+  status;
+  code;
+  periodEndsAt;
+  retryAfterMs;
+  /** A refusal that will not go away by retrying now: preflight should fail on it rather than call again. */
+  get blocking() {
+    return this.code === "token-invalid" || this.code === "allowance-used";
+  }
+};
+var MAX_RETRY_WAIT_MS = 1e4;
+var HostedProvider = class {
+  constructor(options = {}) {
+    this.options = options;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+  options;
+  id = "hosted";
+  fetchImpl;
+  async complete(input) {
+    if (!isHostedKind(input.model)) throw new Error(`Notched Hosted takes a kind, not a model: use fast, balanced or strong (got '${clip(input.model)}').`);
+    if (!input.purpose) throw new Error("Notched Hosted needs to know which Notched step is calling; this call did not say.");
+    const { baseUrl, token } = await this.settings();
+    const profile = hostedProfileField(input.profileStep);
+    const request = {
+      role: input.purpose,
+      kind: input.model,
+      ...profile ? { profile } : {},
+      messages: input.messages,
+      ...input.jsonSchema ? { jsonSchema: input.jsonSchema } : {},
+      maxOutputTokens: Math.min(input.maxOutputTokens, HOSTED_LIMITS.maxOutputTokens),
+      timeoutMs: Math.min(input.timeoutMs, HOSTED_LIMITS.maxTimeoutMs)
+    };
+    const send = () => requestWithTimeout(this.fetchImpl, `${baseUrl}/calls`, { method: "POST", headers: this.headers(token, true), body: JSON.stringify(request) }, input.timeoutMs, input.signal);
+    let response = await send();
+    if (response.status === 429) {
+      const refusal = await readError(response);
+      if (refusal.retryAfterMs === void 0 || refusal.retryAfterMs > MAX_RETRY_WAIT_MS || input.signal?.aborted) throw refusal;
+      await (this.options.sleep ?? sleep)(refusal.retryAfterMs);
+      response = await send();
+    }
+    if (!response.ok) throw await readError(response);
+    const body = await response.json().catch(() => null);
+    if (!isRecord10(body) || typeof body.answer !== "string" || !isAllowance(body.allowance)) throw new Error("Notched Hosted returned an invalid response.");
+    return {
+      answer: body.answer,
+      usage: { allowanceShare: body.allowance.callShare },
+      modelId: input.model,
+      providerId: this.id,
+      ...typeof body.finishReason === "string" ? { finishReason: body.finishReason } : {},
+      ...body.modelFrom === "profile" || body.modelFrom === "kind" ? { hostedModelFrom: body.modelFrom } : {}
+    };
+  }
+  /**
+   * Yes/no questions answered by Jev on Notched Hosted (`POST /v1/decide`), for a signed-in user without their own Jev
+   * key. Answers are probabilities of yes. Throws HostedError: `unavailable` (503) means Hosted has no Jev right now,
+   * and the caller should ask a model instead.
+   */
+  async decide(input) {
+    const { baseUrl, token } = await this.settings();
+    const timeoutMs = Math.min(input.timeoutMs, 3e4);
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/decide`, { method: "POST", headers: this.headers(token, true), body: JSON.stringify({ role: input.role, state: input.state, questions: input.questions, timeoutMs }) }, input.timeoutMs, input.signal);
+    if (!response.ok) throw await readError(response);
+    const body = await response.json().catch(() => null);
+    if (!isRecord10(body) || !isRecord10(body.probabilities) || !isAllowance(body.allowance)) throw new Error("Notched Hosted returned an invalid decision.");
+    const probabilities = {};
+    for (const id of Object.keys(input.questions)) {
+      const value = body.probabilities[id];
+      if (typeof value !== "number" || !(value >= 0 && value <= 1)) throw new Error(`Notched Hosted gave no valid answer to question '${id}'.`);
+      probabilities[id] = value;
+    }
+    return { probabilities, allowanceShare: body.allowance.callShare };
+  }
+  /** This period's use of the plan, for status, doctor and Desktop when they are shown. Throws HostedError on refusal. */
+  async allowance(timeoutMs = 5e3) {
+    const { baseUrl, token } = await this.settings();
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/allowance`, { method: "GET", headers: this.headers(token, false) }, timeoutMs);
+    if (!response.ok) throw await readError(response);
+    const body = await response.json().catch(() => null);
+    if (!isRecord10(body) || typeof body.plan !== "string" || !isShare(body.periodUsed) || !isTime(body.periodEndsAt)) throw new Error("Notched Hosted returned an invalid allowance.");
+    return { plan: body.plan, periodUsed: body.periodUsed, periodEndsAt: body.periodEndsAt };
+  }
+  /** Who this token belongs to, the plan and this period's use. Throws HostedError on refusal. */
+  async account(timeoutMs = 5e3) {
+    const { baseUrl, token } = await this.settings();
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/account`, { method: "GET", headers: this.headers(token, false) }, timeoutMs);
+    if (!response.ok) throw await readError(response);
+    const body = await response.json().catch(() => null);
+    if (!isRecord10(body) || !isRecord10(body.account) || typeof body.account.name !== "string" || typeof body.plan !== "string" || !isShare(body.periodUsed) || !isTime(body.periodEndsAt) || !isRecord10(body.token) || typeof body.token.label !== "string") {
+      throw new Error("Notched Hosted returned an invalid account.");
+    }
+    return { account: { name: clip(body.account.name, 120) }, plan: clip(body.plan, 60), periodUsed: body.periodUsed, periodEndsAt: body.periodEndsAt, token: { label: clip(body.token.label, 120) } };
+  }
+  /** Revokes the token in use (sign out). A token the server no longer accepts counts as revoked. */
+  async revokeToken(timeoutMs = 5e3) {
+    const { baseUrl, token } = await this.settings();
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/token`, { method: "DELETE", headers: this.headers(token, false) }, timeoutMs);
+    if (response.ok || response.status === 401) return;
+    throw await readError(response);
+  }
+  async settings() {
+    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
+    if (!env.NOTCHED_HOSTED_TOKEN) throw new HostedError(401, "token-invalid", "NOTCHED_HOSTED_TOKEN is not configured.");
+    return { baseUrl: hostedBaseUrl(env), token: env.NOTCHED_HOSTED_TOKEN };
+  }
+  headers(token, json) {
+    return { Authorization: `Bearer ${token}`, "Notched-Client": `notched/${this.options.clientVersion ?? "dev"}`, ...json ? { "Content-Type": "application/json" } : {} };
+  }
+};
+function hostedBaseUrl(env) {
+  const raw = env.NOTCHED_HOSTED_URL ?? HOSTED_DEFAULT_URL;
+  if (!raw) throw new Error("NOTCHED_HOSTED_URL is not configured (Notched Hosted's address comes with your token).");
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("NOTCHED_HOSTED_URL is not a valid URL.");
+  }
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error("NOTCHED_HOSTED_URL must use https (http only for localhost).");
+  if (url.username || url.password || url.search || url.hash) throw new Error("NOTCHED_HOSTED_URL must not carry credentials, a query or a fragment.");
+  return url.toString().replace(/\/+$/, "");
+}
+function hostedConnectUrl(baseUrl, params) {
+  const url = new URL("/connect", new URL(baseUrl).origin);
+  url.searchParams.set("redirect_uri", params.redirectUri);
+  url.searchParams.set("state", params.state);
+  url.searchParams.set("code_challenge", params.codeChallenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  url.searchParams.set("device", params.device.slice(0, 60));
+  return url.toString();
+}
+async function exchangeHostedConnectCode(baseUrl, input, options = {}) {
+  const response = await requestWithTimeout(options.fetch ?? globalThis.fetch, `${baseUrl}/connect/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: input.code, code_verifier: input.codeVerifier, redirect_uri: input.redirectUri })
+  }, options.timeoutMs ?? 1e4);
+  if (!response.ok) throw await readError(response);
+  const body = await response.json().catch(() => null);
+  if (!isRecord10(body) || typeof body.token !== "string" || body.token.length < 16 || /\s/.test(body.token) || typeof body.label !== "string") throw new Error("Notched Hosted returned an invalid token response.");
+  return { token: body.token, label: clip(body.label, 120) };
+}
+async function readError(response) {
+  const body = await response.json().catch(() => null);
+  const error = isRecord10(body) && isRecord10(body.error) ? body.error : void 0;
+  const code = typeof error?.code === "string" ? error.code : "unexpected";
+  const fallback = response.status === 401 ? "The Notched Hosted token was not accepted." : `Notched Hosted request failed with HTTP ${response.status}.`;
+  const message2 = typeof error?.message === "string" && error.message.length > 0 ? clip(error.message, 300) : fallback;
+  const periodEndsAt = isTime(error?.periodEndsAt) ? error.periodEndsAt : void 0;
+  const retryAfterMs = typeof error?.retryAfterMs === "number" && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0 ? error.retryAfterMs : void 0;
+  return new HostedError(response.status, code, message2, periodEndsAt, retryAfterMs);
+}
+function isAllowance(value) {
+  return isRecord10(value) && isShare(value.callShare) && isShare(value.periodUsed) && isTime(value.periodEndsAt);
+}
+function isShare(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function isTime(value) {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+function isRecord10(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function clip(value, max = 60) {
+  return value.length > max ? `${value.slice(0, max)}\u2026` : value;
+}
+function sleep(ms) {
+  return new Promise((resolve14) => {
+    setTimeout(resolve14, ms).unref();
+  });
+}
+
+// ../../packages/models/src/jev.ts
+var JevProvider = class {
+  constructor(options = {}) {
+    this.options = options;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+  options;
+  id = "jev";
+  fetchImpl;
+  async complete(input) {
+    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
+    if (!env.JEV_API_KEY) throw new Error("JEV_API_KEY is not configured.");
+    const booleanQuestion = readSingleBooleanSchema(input.jsonSchema?.schema);
+    const state = input.messages.map(({ role, content }) => `${role.toUpperCase()}: ${content}`).join("\n\n");
+    const baseUrl = validateBaseUrl(env.JEV_BASE_URL ?? "https://api.typesafe.ai");
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/v1/systemone`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.JEV_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: input.model, state, questions: { answer: { type: "noul", instructions: booleanQuestion.instructions } } })
+    }, input.timeoutMs, input.signal);
+    if (!response.ok) throw providerError("Jev", response.status);
+    const body = await response.json().catch(() => null);
+    if (!isRecord11(body) || !isRecord11(body.answers) || !isRecord11(body.answers.answer) || typeof body.answers.answer.noul !== "number" || body.answers.answer.noul < 0 || body.answers.answer.noul > 1 || !isRecord11(body.usage) || !Number.isInteger(body.usage.input_tokens) || !Number.isInteger(body.usage.output_tokens)) {
+      throw new Error("Jev returned an invalid System One response or omitted actual token usage.");
+    }
+    const selected = body.answers.answer.noul >= 0.5;
+    return {
+      answer: JSON.stringify({ [booleanQuestion.property]: selected }),
+      usage: { inputTokens: body.usage.input_tokens, outputTokens: body.usage.output_tokens },
+      modelId: typeof body.model === "string" ? body.model : input.model,
+      providerId: this.id,
+      decisionProbability: body.answers.answer.noul
+    };
+  }
+};
+function readSingleBooleanSchema(schema) {
+  if (!schema || schema.type !== "object" || !isRecord11(schema.properties) || Object.keys(schema.properties).length !== 1) {
+    throw new Error("Jev provider supports only a JSON object schema with one required boolean property; System One is not a general JSON chat endpoint.");
+  }
+  const property = Object.keys(schema.properties)[0];
+  const spec = schema.properties[property];
+  if (!isRecord11(spec) || spec.type !== "boolean") {
+    throw new Error("Jev provider requires one boolean property.");
+  }
+  if (!Array.isArray(schema.required) || !schema.required.includes(property)) throw new Error("Jev provider requires the boolean property to be required.");
+  const instructions = typeof spec.description === "string" ? spec.description : `Is the answer to this request yes? The returned boolean should mean: ${property}.`;
+  return { property, instructions };
+}
+function validateBaseUrl(value) {
+  try {
+    const url = new URL(value);
+    const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:") || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
+      throw new Error();
+    }
+    return url.origin;
+  } catch {
+    throw new Error("JEV_BASE_URL must be an HTTPS origin (HTTP is allowed for localhost only).");
+  }
+}
+function isRecord11(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/models/src/openaiCompatible.ts
+var OpenAICompatibleProvider = class {
+  constructor(options) {
+    this.options = options;
+    this.id = options.id;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+  options;
+  id;
+  fetchImpl;
+  async complete(input) {
+    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
+    const key2 = env[this.options.keyVariable];
+    if (this.options.keyRequired && !key2) throw new Error(`${String(this.options.keyVariable)} is not configured.`);
+    const baseUrl = this.resolveBaseUrl(env);
+    const messages = this.options.structuredOutput === "prompt" && input.jsonSchema ? withJsonInstruction(input.messages, input.jsonSchema.schema) : input.messages;
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: { ...key2 ? { Authorization: `Bearer ${key2}` } : {}, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: input.model,
+        messages,
+        max_tokens: input.maxOutputTokens,
+        ...input.jsonSchema && this.options.structuredOutput === "json_schema" ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}
+      })
+    }, input.timeoutMs, input.signal);
+    if (!response.ok) throw providerError(this.options.displayName, response.status);
+    const body = await response.json().catch(() => null);
+    const choice = isRecord12(body) && Array.isArray(body.choices) && isRecord12(body.choices[0]) ? body.choices[0] : void 0;
+    if (!choice || !isRecord12(choice.message) || typeof choice.message.content !== "string") {
+      throw new Error(`${this.options.displayName} returned an invalid completion response.`);
+    }
+    const usage = isRecord12(body) ? body.usage : void 0;
+    if (!isRecord12(usage) || !Number.isInteger(usage.prompt_tokens) || !Number.isInteger(usage.completion_tokens)) {
+      throw new Error(`${this.options.displayName} response did not include actual token usage.`);
+    }
+    return {
+      answer: input.jsonSchema ? jsonAnswer(choice.message.content) : choice.message.content,
+      usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },
+      modelId: isRecord12(body) && typeof body.model === "string" ? body.model : input.model,
+      providerId: this.id,
+      ...typeof choice.finish_reason === "string" ? { finishReason: choice.finish_reason } : {}
+    };
+  }
+  resolveBaseUrl(env) {
+    const raw = this.options.baseUrl ?? (this.options.baseUrlVariable ? env[this.options.baseUrlVariable] : void 0);
+    if (!raw) throw new Error(`${String(this.options.baseUrlVariable ?? "base URL")} is not configured.`);
+    return validateBaseUrl2(raw, String(this.options.baseUrlVariable ?? this.options.displayName));
+  }
+};
+function validateBaseUrl2(value, label) {
+  try {
+    const url = new URL(value);
+    const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:") || url.username || url.password || url.search || url.hash) throw new Error();
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    throw new Error(`${label} must be an HTTPS URL (HTTP is allowed for localhost only), without credentials or a query.`);
+  }
+}
+function withJsonInstruction(messages, schema) {
+  const instruction = `Answer with only one JSON object that matches this JSON Schema. No prose, no code fences.
+${JSON.stringify(schema)}`;
+  return [{ role: "system", content: instruction }, ...messages];
+}
+function jsonAnswer(text4) {
+  const trimmed = text4.trim();
+  if (parses(trimmed)) return trimmed;
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)?.[1]?.trim();
+  if (fenced && parses(fenced)) return fenced;
+  const start = trimmed.indexOf("{");
+  if (start >= 0) {
+    let depth = 0;
+    let inString = false;
+    for (let index = start; index < trimmed.length; index += 1) {
+      const char = trimmed[index];
+      if (inString) {
+        if (char === "\\") index += 1;
+        else if (char === '"') inString = false;
+        continue;
+      }
+      if (char === '"') inString = true;
+      else if (char === "{") depth += 1;
+      else if (char === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const candidate = trimmed.slice(start, index + 1);
+          if (parses(candidate)) return candidate;
+          break;
+        }
+      }
+    }
+  }
+  return trimmed;
+}
+function parses(text4) {
+  try {
+    const value = JSON.parse(text4);
+    return typeof value === "object" && value !== null;
+  } catch {
+    return false;
+  }
+}
+function isRecord12(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/models/src/anthropic.ts
+var AnthropicProvider = class {
+  constructor(options = {}) {
+    this.options = options;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+  }
+  options;
+  id = "anthropic";
+  fetchImpl;
+  async complete(input) {
+    const env = await (this.options.getEnvironment?.() ?? loadProviderEnvironment(this.options.projectRoot));
+    if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not configured.");
+    const messages = input.jsonSchema ? withJsonInstruction(input.messages, input.jsonSchema.schema) : input.messages;
+    const system = messages.filter((message2) => message2.role === "system").map((message2) => message2.content).join("\n\n");
+    const turns = messages.filter((message2) => message2.role !== "system").map(({ role, content }) => ({ role, content }));
+    const response = await requestWithTimeout(this.fetchImpl, `${this.options.baseUrl ?? "https://api.anthropic.com"}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: input.model, max_tokens: input.maxOutputTokens, ...system ? { system } : {}, messages: turns })
+    }, input.timeoutMs, input.signal);
+    if (!response.ok) throw providerError("Anthropic", response.status);
+    const body = await response.json().catch(() => null);
+    if (!isRecord13(body) || !Array.isArray(body.content)) throw new Error("Anthropic returned an invalid message response.");
+    const text4 = body.content.filter((part) => isRecord13(part) && part.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
+    if (!isRecord13(body.usage) || !Number.isInteger(body.usage.input_tokens) || !Number.isInteger(body.usage.output_tokens)) {
+      throw new Error("Anthropic response did not include actual token usage.");
+    }
+    return {
+      answer: input.jsonSchema ? jsonAnswer(text4) : text4,
+      usage: { inputTokens: body.usage.input_tokens, outputTokens: body.usage.output_tokens },
+      modelId: typeof body.model === "string" ? body.model : input.model,
+      providerId: this.id,
+      ...typeof body.stop_reason === "string" ? { finishReason: body.stop_reason } : {}
+    };
+  }
+};
+function isRecord13(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/models/src/registry.ts
+var PROVIDER_IDS = ["openrouter", "openai", "anthropic", "google", "jev", "custom", "hosted"];
+var PROVIDERS = {
+  openrouter: { id: "openrouter", name: "OpenRouter", keyVariable: "OPENROUTER_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: true, note: "Many models through one key; reports the cost of each call." },
+  openai: { id: "openai", name: "OpenAI", keyVariable: "OPENAI_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "OpenAI's own API." },
+  anthropic: { id: "anthropic", name: "Anthropic", keyVariable: "ANTHROPIC_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "Anthropic's own API." },
+  google: { id: "google", name: "Google Gemini", keyVariable: "GEMINI_API_KEY", extraVariables: [], keyRequired: true, structured: true, reportsCost: false, note: "Gemini through its OpenAI-compatible endpoint." },
+  jev: { id: "jev", name: "Jev", keyVariable: "JEV_API_KEY", extraVariables: ["JEV_BASE_URL"], keyRequired: true, structured: false, reportsCost: false, note: "Fast, cheap yes/no decisions. Recommended for triage; cannot plan or review." },
+  custom: { id: "custom", name: "Custom (OpenAI-compatible)", keyVariable: "NOTCHED_CUSTOM_API_KEY", extraVariables: ["NOTCHED_CUSTOM_BASE_URL"], keyRequired: false, structured: true, reportsCost: false, note: "Any OpenAI-compatible address, such as a model running on this machine. The key is optional." },
+  hosted: { id: "hosted", name: "Notched Hosted", keyVariable: "NOTCHED_HOSTED_TOKEN", extraVariables: ["NOTCHED_HOSTED_URL"], keyRequired: true, structured: true, reportsCost: false, plan: true, note: "Notched's own service: no model key of your own; calls use your plan's allowance. Models are kinds: fast, balanced, strong." }
+};
+function isProviderId(value) {
+  return typeof value === "string" && PROVIDER_IDS.includes(value);
+}
+var PROVIDER_SETTING_NAMES = [
+  ...new Set(PROVIDER_IDS.flatMap((id) => [PROVIDERS[id].keyVariable, ...PROVIDERS[id].extraVariables]))
+];
+function createProvider(id, options = {}) {
+  const shared = { ...options.projectRoot ? { projectRoot: options.projectRoot } : {}, ...options.getEnvironment ? { getEnvironment: options.getEnvironment } : {}, ...options.fetch ? { fetch: options.fetch } : {} };
+  switch (id) {
+    case "openrouter":
+      return new OpenRouterProvider(shared);
+    case "jev":
+      return new JevProvider(shared);
+    case "anthropic":
+      return new AnthropicProvider(shared);
+    case "openai":
+      return new OpenAICompatibleProvider({ ...shared, id, displayName: "OpenAI", baseUrl: "https://api.openai.com/v1", keyVariable: "OPENAI_API_KEY", keyRequired: true, structuredOutput: "json_schema" });
+    case "google":
+      return new OpenAICompatibleProvider({ ...shared, id, displayName: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", keyVariable: "GEMINI_API_KEY", keyRequired: true, structuredOutput: "json_schema" });
+    case "custom":
+      return new OpenAICompatibleProvider({ ...shared, id, displayName: "Custom provider", baseUrlVariable: "NOTCHED_CUSTOM_BASE_URL", keyVariable: "NOTCHED_CUSTOM_API_KEY", keyRequired: false, structuredOutput: "prompt" });
+    case "hosted":
+      return new HostedProvider(shared);
+  }
+}
+function providerReady(id, env) {
+  const info = PROVIDERS[id];
+  if (info.keyRequired && !env[info.keyVariable]) return false;
+  return info.extraVariables.every((name) => name === "JEV_BASE_URL" || name === "NOTCHED_HOSTED_URL" && HOSTED_DEFAULT_URL !== void 0 || Boolean(env[name]));
+}
+
+// src/modelSettings.ts
+import { randomUUID as randomUUID8 } from "node:crypto";
+import { chmod, mkdir as mkdir18, readFile as readFile28, rename as rename9, rm as rm9, writeFile as writeFile16 } from "node:fs/promises";
+import { join as join27 } from "node:path";
+
+// ../../packages/council/src/config.ts
+import { readFile as readFile24 } from "node:fs/promises";
+var HOSTED_KIND_ERROR = (field) => `${field} must be fast, balanced or strong on Notched Hosted, which picks the model itself.`;
+var COUNCIL_CONFIG_FILE = "notched.council.json";
+var MEMBERS = ["judge", "pragmatist", "visionary"];
+var COUNCIL_RUNTIME_PROVIDERS = PROVIDER_IDS;
+var MODEL_ID2 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
+async function loadCouncilConfig(projectRoot, options = {}) {
+  const found = findConfigFile(projectRoot, COUNCIL_CONFIG_FILE);
+  if (!found) throw Object.assign(new Error(`No ${COUNCIL_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
+  let value = JSON.parse(await readFile24(found.path, "utf8"));
+  const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
+  if (own?.council !== void 0) {
+    const base = validateCouncilSettings(value);
+    if (!base.settings) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${base.errors.join(" ")}`);
+    const layered = applyCouncilProfileSettings(base.settings, own.council);
+    if (!layered.settings) throw new Error(`Invalid Council settings in ${own.path}: ${layered.errors.join(" ")}`);
+    value = JSON.parse(councilSettingsFileText(layered.settings));
+  }
+  const parsed = validateCouncilConfig(value);
+  if (!parsed.config) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${parsed.errors.join(" ")}`);
+  return parsed.config;
+}
+function validateCouncilConfig(value) {
+  const parsed = validateCouncilSettings(value);
+  if (!parsed.settings) return { errors: parsed.errors };
+  const settings = parsed.settings;
+  let triage;
+  let triageModels;
+  if (settings.triage) {
+    const [first, second] = settings.triage.models;
+    if (settings.triage.models.length === 2 && first?.provider === "jev" && second?.provider === "openrouter") {
+      triage = { confidenceThreshold: settings.triage.confidenceThreshold, jev: { model: first.model }, openrouter: { model: second.model } };
+    } else {
+      triageModels = { confidenceThreshold: settings.triage.confidenceThreshold, models: settings.triage.models.map((item) => ({ ...item })) };
+    }
+  }
+  return {
+    config: {
+      schemaVersion: settings.schemaVersion,
+      tier: "cheap",
+      budgets: settings.budgets,
+      members: settings.members.map((member) => ({ id: member.id, provider: member.provider, model: member.model })),
+      ...triage ? { triage } : {},
+      ...triageModels ? { triageModels } : {}
+    },
+    errors: []
+  };
+}
+function applyCouncilProfileSettings(base, section) {
+  if (!record(section)) return { errors: ["council must be an object."] };
+  const errors = [];
+  exactKeys(section, ["members", "triage"], "council", errors);
+  if (section.triage !== void 0 && section.triage !== null) {
+    if (!record(section.triage)) errors.push("council.triage must be an object or null.");
+    else exactKeys(section.triage, ["confidenceThreshold", "models"], "council.triage", errors);
+  }
+  if (errors.length) return { errors };
+  const triage = section.triage === null ? void 0 : section.triage !== void 0 ? { confidenceThreshold: section.triage.confidenceThreshold ?? base.triage?.confidenceThreshold ?? 0.8, models: section.triage.models } : base.triage;
+  return validateCouncilSettings({
+    schemaVersion: triage ? "notched.council/2" : "notched.council/1",
+    tier: "cheap",
+    budgets: base.budgets,
+    members: section.members ?? base.members,
+    ...triage ? { triage } : {}
+  });
+}
+function validateCouncilSettings(value) {
+  const errors = [];
+  if (!record(value)) return { errors: ["Council config must be an object."] };
+  const version = value.schemaVersion;
+  if (version !== "notched.council/1" && version !== "notched.council/2") errors.push("schemaVersion must be 'notched.council/1' or 'notched.council/2'.");
+  exactKeys(value, version === "notched.council/2" ? ["schemaVersion", "tier", "budgets", "members", "triage"] : ["schemaVersion", "tier", "budgets", "members"], "config", errors);
+  if (value.tier !== "cheap") errors.push("tier must be 'cheap'.");
+  if (!record(value.budgets)) errors.push("budgets must be an object.");
+  const budgets = record(value.budgets) ? value.budgets : {};
+  exactKeys(budgets, ["maxTotalTokens", "maxCostUsd", "maxTimeMs", "maxOutputTokensPerCall"], "budgets", errors);
+  integerRange(budgets.maxTotalTokens, 1, 1e5, "budgets.maxTotalTokens", errors);
+  numberRange(budgets.maxCostUsd, 1e-6, 100, "budgets.maxCostUsd", errors);
+  integerRange(budgets.maxTimeMs, 1e3, 12e4, "budgets.maxTimeMs", errors);
+  integerRange(budgets.maxOutputTokensPerCall, 32, 16384, "budgets.maxOutputTokensPerCall", errors);
+  if (!Array.isArray(value.members) || value.members.length !== 3) errors.push("members must contain exactly judge, pragmatist, and visionary.");
+  const members = [];
+  if (Array.isArray(value.members)) {
+    const ids = [];
+    for (const [index, item] of value.members.entries()) {
+      const label = `members[${index}]`;
+      if (!record(item)) {
+        errors.push(`${label} must be an object.`);
+        continue;
+      }
+      exactKeys(item, ["id", "provider", "model"], label, errors);
+      if (typeof item.id !== "string" || !MEMBERS.includes(item.id)) errors.push(`${label}.id is not a Cheap-tier member.`);
+      else ids.push(item.id);
+      if (!isProviderId(item.provider)) errors.push(`${label}.provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
+      if (typeof item.model !== "string" || !item.model.trim() || !MODEL_ID2.test(item.model)) errors.push(`${label}.model must be a non-empty provider model ID.`);
+      else if (item.provider === "hosted" && !isHostedKind(item.model)) errors.push(HOSTED_KIND_ERROR(`${label}.model`));
+      if (MEMBERS.includes(item.id) && isProviderId(item.provider) && typeof item.model === "string" && item.model.trim() && MODEL_ID2.test(item.model)) {
+        members.push({ id: item.id, provider: item.provider, model: item.model });
+      }
+    }
+    if (new Set(ids).size !== 3 || MEMBERS.some((id) => !ids.includes(id))) errors.push("members must declare each Cheap-tier member exactly once.");
+  }
+  let triage;
+  if (version === "notched.council/2") {
+    if (!record(value.triage)) errors.push("triage must be an object in schema version 2.");
+    else if ("models" in value.triage) {
+      exactKeys(value.triage, ["confidenceThreshold", "models"], "triage", errors);
+      numberRange(value.triage.confidenceThreshold, 0.5, 1, "triage.confidenceThreshold", errors);
+      const models = [];
+      if (!Array.isArray(value.triage.models) || value.triage.models.length < 1 || value.triage.models.length > 2) errors.push("triage.models must list one or two models.");
+      else for (const [index, item] of value.triage.models.entries()) {
+        const label = `triage.models[${index}]`;
+        if (!record(item)) {
+          errors.push(`${label} must be an object.`);
+          continue;
+        }
+        exactKeys(item, ["provider", "model"], label, errors);
+        if (!isProviderId(item.provider)) errors.push(`${label}.provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
+        if (typeof item.model !== "string" || !item.model.trim() || !MODEL_ID2.test(item.model)) errors.push(`${label}.model must be a non-empty provider model ID.`);
+        else if (item.provider === "hosted" && !isHostedKind(item.model)) errors.push(HOSTED_KIND_ERROR(`${label}.model`));
+        if (isProviderId(item.provider) && typeof item.model === "string" && MODEL_ID2.test(item.model)) models.push({ provider: item.provider, model: item.model });
+      }
+      if (typeof value.triage.confidenceThreshold === "number" && models.length === (Array.isArray(value.triage.models) ? value.triage.models.length : -1)) {
+        triage = { confidenceThreshold: value.triage.confidenceThreshold, models };
+      }
+    } else {
+      exactKeys(value.triage, ["confidenceThreshold", "jev", "openrouter"], "triage", errors);
+      numberRange(value.triage.confidenceThreshold, 0.5, 1, "triage.confidenceThreshold", errors);
+      const jev = parseTriageModel(value.triage.jev, "triage.jev", errors);
+      const openrouter = parseTriageModel(value.triage.openrouter, "triage.openrouter", errors);
+      if (jev && openrouter && typeof value.triage.confidenceThreshold === "number") {
+        triage = { confidenceThreshold: value.triage.confidenceThreshold, models: [{ provider: "jev", model: jev.model }, { provider: "openrouter", model: openrouter.model }] };
+      }
+    }
+  }
+  if (errors.length) return { errors };
+  return { settings: { schemaVersion: version, tier: "cheap", budgets, members, ...triage ? { triage } : {} }, errors };
+}
+function councilSettingsFileText(settings) {
+  const triage = settings.triage ? settings.triage.models.length === 2 && settings.triage.models[0].provider === "jev" && settings.triage.models[1].provider === "openrouter" ? { confidenceThreshold: settings.triage.confidenceThreshold, jev: { model: settings.triage.models[0].model }, openrouter: { model: settings.triage.models[1].model } } : { confidenceThreshold: settings.triage.confidenceThreshold, models: settings.triage.models } : void 0;
+  const value = { schemaVersion: triage ? "notched.council/2" : settings.schemaVersion, tier: "cheap", budgets: settings.budgets, members: settings.members, ...triage ? { triage } : {} };
+  return `${JSON.stringify(value, null, 2)}
+`;
+}
+function parseTriageModel(value, path, errors) {
+  if (!record(value)) {
+    errors.push(`${path} must be an object.`);
+    return void 0;
+  }
+  exactKeys(value, ["model"], path, errors);
+  if (typeof value.model !== "string" || !value.model.trim() || !MODEL_ID2.test(value.model)) {
+    errors.push(`${path}.model must be a non-empty provider model ID.`);
+    return void 0;
+  }
+  return { model: value.model };
+}
+function exactKeys(object, allowed, path, errors) {
+  for (const key2 of Object.keys(object)) if (!allowed.includes(key2)) errors.push(`${path}.${key2} is not permitted.`);
+}
+function record(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function integerRange(value, min, max, field, errors) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) errors.push(`${field} must be an integer from ${min} to ${max}.`);
+}
+function numberRange(value, min, max, field, errors) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) errors.push(`${field} must be a number from ${min} to ${max}.`);
+}
+
+// ../../packages/council/src/council.ts
+var FINAL_SCHEMA = requirementSchema("notched_council_final");
+var MEMBER_SCHEMA = requirementSchema("notched_council_proposal");
+function requirementSchema(name) {
+  return {
+    name,
+    strict: true,
+    schema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { requirements: { type: "array", items: { type: "object", additionalProperties: false, properties: {
+        id: { type: "string" },
+        description: { type: "string" },
+        checkMethod: { type: "string" },
+        probe: { type: "string" }
+      }, required: ["id", "description", "checkMethod", "probe"] } } },
+      required: ["requirements"]
+    }
+  };
+}
+
+// ../../packages/picker/src/index.ts
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+
+// ../../packages/checks/src/runner.ts
+var MAX_OUTPUT_LIMIT = 16 * 1024 * 1024;
+
+// ../../packages/picker/src/providerKeys.ts
+import { readFile as readFile25 } from "node:fs/promises";
+async function providerKeysInUse(projectRoot, environment = process.env, pluginVariables = []) {
+  const uses = /* @__PURE__ */ new Map();
+  const add = (provider, who, required) => {
+    if (!isProviderId(provider)) return;
+    const use = uses.get(provider) ?? { users: /* @__PURE__ */ new Set(), required: false };
+    use.users.add(who);
+    use.required ||= required;
+    uses.set(provider, use);
+  };
+  const council = await readJson2(findConfigFile(projectRoot, "notched.council.json", environment)?.path);
+  if (record2(council)) {
+    for (const member of Array.isArray(council.members) ? council.members : []) if (record2(member)) add(member.provider, "Council", true);
+    const triage = council.triage;
+    if (record2(triage)) {
+      if (Array.isArray(triage.models)) {
+        for (const item of triage.models) if (record2(item)) add(item.provider, "Council's quick check", false);
+      }
+      for (const id of ["jev", "openrouter"]) if (record2(triage[id])) add(id, "Council's quick check", false);
+    }
+  }
+  const supervisor = await readJson2(findConfigFile(projectRoot, "notched.supervisor.json", environment)?.path);
+  if (record2(supervisor)) add(supervisor.provider, "Supervisor", true);
+  const sources = await describeProviderSettings(projectRoot, environment);
+  return [...uses].map(([provider, use]) => {
+    const info = PROVIDERS[provider];
+    const variable = info.keyRequired ? info.keyVariable : info.extraVariables[0] ?? info.keyVariable;
+    const source = sources[variable] !== "environment" && pluginVariables.includes(variable) ? "plugin" : sources[variable] ?? "missing";
+    return { provider, name: info.name, variable, users: [...use.users], optional: !use.required, source };
+  });
+}
+async function readJson2(path) {
+  if (!path) return void 0;
+  try {
+    return JSON.parse(await readFile25(path, "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+function record2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/picker/src/needs.ts
+async function editionNeeds(entry, intensityId, projectRoot, environment = process.env, options = {}) {
+  const intensity = entry.intensities.find((item) => item.id === intensityId);
+  if (!intensity) return [`${entry.profileId}@${entry.version} has no strictness level '${intensityId}'.`];
+  const needs = [];
+  let usesModels = false;
+  for (const step of intensity.steps) {
+    if (step.role === "council") {
+      usesModels = true;
+      if (!findConfigFile(projectRoot, "notched.council.json", environment)) {
+        needs.push(step.mandatory ? "Council is required in this Profile, but there are no Council settings (notched.council.json); runs will fall back to checks only. `pnpm notched install --yes` creates them." : "Council is part of this Profile, but there are no Council settings (notched.council.json); it will be skipped. `pnpm notched install --yes` creates them.");
+      }
+    }
+    if (step.role === "supervisor" && step.settings?.review === "final") {
+      usesModels = true;
+      if (!findConfigFile(projectRoot, "notched.supervisor.json", environment)) {
+        needs.push(step.mandatory ? "Supervisor's final review is required in this Profile, but there are no Supervisor settings (notched.supervisor.json); runs will fall back to checks only. `pnpm notched install --yes` creates them." : "Supervisor's final review is part of this Profile, but there are no Supervisor settings; it will be skipped.");
+      }
+    }
+    if (step.mandatory && !["builder", "council", "supervisor", "gate"].includes(step.role)) {
+      needs.push(`Step '${step.id}' (${step.role}) is required, but the Claude Code hook cannot run that role yet; runs will fall back to checks only.`);
+    }
+  }
+  if (usesModels) {
+    for (const use of await providerKeysInUse(projectRoot, environment, options.pluginVariables)) {
+      if (use.source !== "missing" || use.optional) continue;
+      needs.push(`No ${use.name} ${use.variable.endsWith("_URL") ? "address" : "key"} (${use.variable}) was found, so ${use.users.join(" and ")} will not run until you add it (the plugin's settings, or ~/.notched/.env.local).`);
+    }
+  }
+  return needs;
+}
+
+// ../../packages/picker/src/autoModels.ts
+var AUTO_MODEL_PROVIDERS = [
+  { provider: "openrouter", model: "google/gemini-3.1-flash-lite" },
+  { provider: "anthropic", model: "claude-haiku-5-5" },
+  { provider: "openai", model: "gpt-6-luna" },
+  { provider: "google", model: "gemini-3.1-flash-lite" },
+  { provider: "hosted", model: "balanced" }
+];
+var HOSTED_KINDS2 = { strong: "strong", balanced: "balanced", fast: "fast" };
+var AUTO_JEV_MODEL = "jev-latest";
+var COUNCIL_BUDGETS = { maxTotalTokens: 16e3, maxCostUsd: 0.05, maxTimeMs: 45e3, maxOutputTokensPerCall: 1200 };
+var SUPERVISOR_BUDGETS = { maxTotalTokens: 12e3, maxCostUsd: 0.05, maxTimeMs: 3e4, maxOutputTokens: 2e3 };
+function autoCouncilSettings(choice, jev, template) {
+  const confidenceThreshold = typeof template?.triage?.confidenceThreshold === "number" ? template.triage.confidenceThreshold : 0.85;
+  const hosted = choice.provider === "hosted";
+  const triageModel = hosted ? HOSTED_KINDS2.fast : choice.model;
+  const triage = jev && choice.provider === "openrouter" ? { confidenceThreshold, jev: { model: AUTO_JEV_MODEL }, openrouter: { model: choice.model } } : { confidenceThreshold, models: [...jev ? [{ provider: "jev", model: AUTO_JEV_MODEL }] : [], { provider: choice.provider, model: triageModel }] };
+  return {
+    schemaVersion: "notched.council/2",
+    tier: "cheap",
+    budgets: record3(template?.budgets) ? template.budgets : COUNCIL_BUDGETS,
+    members: ["judge", "pragmatist", "visionary"].map((id) => ({ id, provider: choice.provider, model: hosted && id === "judge" ? HOSTED_KINDS2.strong : choice.model })),
+    triage
+  };
+}
+function autoSupervisorSettings(choice, template) {
+  return {
+    schemaVersion: "notched.supervisor/1",
+    provider: choice.provider,
+    model: choice.model,
+    ...choice.provider === "hosted" ? { kinds: { ...HOSTED_KINDS2 } } : {},
+    budgets: record3(template?.budgets) ? template.budgets : SUPERVISOR_BUDGETS,
+    maxDiffChars: typeof template?.maxDiffChars === "number" ? template.maxDiffChars : 3e4
+  };
+}
+function record3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/picker/src/modelSource.ts
+import { mkdir as mkdir17, readFile as readFile26, rm as rm8, writeFile as writeFile15 } from "node:fs/promises";
+import { dirname as dirname10, join as join26 } from "node:path";
+var COUNCIL_FILE = "notched.council.json";
+var SUPERVISOR_FILE = "notched.supervisor.json";
+function modelSourceOf(council, supervisor) {
+  const providers = [...(council?.members ?? []).map((member) => member.provider), ...supervisor ? [supervisor.provider] : []];
+  if (providers.length === 0) return "none";
+  const hosted = providers.filter((provider) => provider === "hosted").length;
+  return hosted === 0 ? "own" : hosted === providers.length ? "hosted" : "mixed";
+}
+function modelSourceLabel(source, council, supervisor) {
+  const own = [...new Set([...(council?.members ?? []).map((member) => member.provider), ...supervisor ? [supervisor.provider] : []].filter((provider) => provider !== "hosted"))].map((provider) => isProviderId(provider) ? PROVIDERS[provider].name : provider);
+  if (source === "hosted") return "Notched Hosted";
+  if (source === "own") return `Your own keys${own.length ? ` (${own.join(", ")})` : ""}`;
+  if (source === "mixed") return `Mixed: Notched Hosted and your own keys${own.length ? ` (${own.join(", ")})` : ""}`;
+  return "Not set up";
+}
+function modelFixes(council, supervisor, env) {
+  const users = /* @__PURE__ */ new Map();
+  const use = (provider, who) => {
+    if (isProviderId(provider)) users.set(provider, (users.get(provider) ?? /* @__PURE__ */ new Set()).add(who));
+  };
+  for (const member of council?.members ?? []) use(member.provider, "Council");
+  if (supervisor) use(supervisor.provider, "Supervisor");
+  return [...users].filter(([provider]) => !providerReady(provider, env)).map(([provider, who]) => {
+    const info = PROVIDERS[provider];
+    const missing = [info.keyVariable, ...info.extraVariables].filter((name) => !env[name] && name !== "JEV_BASE_URL" && !(name === "NOTCHED_HOSTED_URL" && HOSTED_DEFAULT_URL) && (info.keyRequired || name !== info.keyVariable));
+    if (info.plan) return { provider, providerName: info.name, kind: "hosted", variables: missing, users: [...who], action: "Connect account" };
+    const kind = info.keyRequired && missing.includes(info.keyVariable) ? "key" : "address";
+    return { provider, providerName: info.name, kind, variables: missing, users: [...who], action: `Add ${info.name} ${kind}` };
+  });
+}
+var OWN_MODELS_BACKUP_FILE = "notched.models-own.json";
+var BACKUP_SCHEMA = "notched.models-own/1";
+var HOSTED_CHOICE = { provider: "hosted", model: "balanced" };
+async function planModelSource(target, options = {}) {
+  const environment = options.environment ?? process.env;
+  const home = notchedHome(environment);
+  const councilPath = join26(home, COUNCIL_FILE);
+  const supervisorPath = join26(home, SUPERVISOR_FILE);
+  const [councilNow, supervisorNow, backup] = await Promise.all([readJson3(councilPath), readJson3(supervisorPath), readBackup(home)]);
+  const env = await loadProviderEnvironment(options.projectRoot, environment);
+  const sourceNow = modelSourceOf(asSettings(councilNow), asSupervisor(supervisorNow));
+  const changes = [];
+  let council;
+  let supervisor;
+  let backupWrite;
+  if (target === "hosted") {
+    const jev = providerReady("jev", env);
+    council = autoCouncilSettings(HOSTED_CHOICE, jev, record4(councilNow) ? councilNow : void 0);
+    supervisor = autoSupervisorSettings(HOSTED_CHOICE, record4(supervisorNow) ? supervisorNow : void 0);
+    changes.push("Council: the judge on Notched Hosted's strong models, the pragmatist and visionary on balanced; the quick check on fast" + (jev ? ", after your Jev key." : "."));
+    changes.push("Supervisor: Notched Hosted, balanced (Profiles that ask for fast or strong get those).");
+    if (sourceNow === "own" || sourceNow === "mixed") {
+      backupWrite = { path: join26(home, OWN_MODELS_BACKUP_FILE), text: `${JSON.stringify({ schema: BACKUP_SCHEMA, council: councilNow, supervisor: supervisorNow, at: (/* @__PURE__ */ new Date()).toISOString() }, null, 2)}
+` };
+      changes.push(`Your current models are kept in ${backupWrite.path}, so switching back to your own keys restores them.`);
+    }
+  } else if (backup) {
+    council = backup.council;
+    supervisor = backup.supervisor;
+    changes.push(`Council and Supervisor go back to the models you used before Notched Hosted (from ${join26(home, OWN_MODELS_BACKUP_FILE)}).`);
+  } else {
+    const choice = AUTO_MODEL_PROVIDERS.find((item) => item.provider !== "hosted" && providerReady(item.provider, env)) ?? AUTO_MODEL_PROVIDERS[0];
+    const jev = providerReady("jev", env);
+    council = autoCouncilSettings(choice, jev, record4(councilNow) ? councilNow : void 0);
+    supervisor = autoSupervisorSettings(choice, record4(supervisorNow) ? supervisorNow : void 0);
+    changes.push(`Council and Supervisor: ${PROVIDERS[choice.provider].name}, ${choice.model}${jev ? `; the quick check first on Jev (${AUTO_JEV_MODEL})` : ""}.`);
+  }
+  changes.unshift(`Save ${councilPath} and ${supervisorPath}. Budgets stay as they are. Projects with their own settings files keep theirs.`);
+  changes.push("Notched no longer changes these models when your keys change; your choice stays until you change it.");
+  const fixes = modelFixes(asSettings(council), asSupervisor(supervisor), env);
+  return { target, councilPath, supervisorPath, council, supervisor, ...backupWrite ? { backup: backupWrite } : {}, changes, fixes };
+}
+async function applyModelSource(plan) {
+  await mkdir17(dirname10(plan.councilPath), { recursive: true });
+  if (plan.backup) await writeFile15(plan.backup.path, plan.backup.text, "utf8");
+  await writeFile15(plan.councilPath, `${JSON.stringify(plan.council, null, 2)}
+`, "utf8");
+  await writeFile15(plan.supervisorPath, `${JSON.stringify(plan.supervisor, null, 2)}
+`, "utf8");
+  await rm8(join26(dirname10(plan.councilPath), "notched.models-auto.json"), { force: true }).catch(() => void 0);
+  return [`Saved ${plan.councilPath}.`, `Saved ${plan.supervisorPath}.`, ...plan.backup ? [`Kept your previous models in ${plan.backup.path}.`] : []];
+}
+async function profileSectionsFor(target, options = {}) {
+  if (target === "hosted") {
+    return {
+      council: { members: [{ id: "judge", provider: "hosted", model: "strong" }, { id: "pragmatist", provider: "hosted", model: "balanced" }, { id: "visionary", provider: "hosted", model: "balanced" }], triage: { models: [{ provider: "hosted", model: "fast" }] } },
+      supervisor: { provider: "hosted", model: "balanced", kinds: { fast: "fast", balanced: "balanced", strong: "strong" } }
+    };
+  }
+  const environment = options.environment ?? process.env;
+  const backup = await readBackup(notchedHome(environment));
+  const backupCouncil = asSettings(backup?.council);
+  const backupSupervisor = asSupervisor(backup?.supervisor);
+  if (backup && modelSourceOf(backupCouncil, backupSupervisor) === "own") {
+    const triage = record4(backup.council.triage) && Array.isArray(backup.council.triage.models) ? { triage: { models: backup.council.triage.models } } : {};
+    const kinds = record4(backup.supervisor.kinds) ? { kinds: backup.supervisor.kinds } : {};
+    return { council: { members: backup.council.members, ...triage }, supervisor: { provider: backup.supervisor.provider, model: backup.supervisor.model, ...kinds } };
+  }
+  const env = await loadProviderEnvironment(options.projectRoot, environment);
+  const choice = AUTO_MODEL_PROVIDERS.find((item) => item.provider !== "hosted" && providerReady(item.provider, env)) ?? AUTO_MODEL_PROVIDERS[0];
+  return {
+    council: { members: ["judge", "pragmatist", "visionary"].map((id) => ({ id, provider: choice.provider, model: choice.model })), triage: { models: [{ provider: choice.provider, model: choice.model }] } },
+    supervisor: { provider: choice.provider, model: choice.model }
+  };
+}
+async function readBackup(home) {
+  const value = await readJson3(join26(home, OWN_MODELS_BACKUP_FILE));
+  return record4(value) && value.schema === BACKUP_SCHEMA && record4(value.council) && record4(value.supervisor) ? { council: value.council, supervisor: value.supervisor } : void 0;
+}
+function asSettings(value) {
+  return record4(value) && Array.isArray(value.members) ? value : void 0;
+}
+function asSupervisor(value) {
+  return record4(value) && typeof value.provider === "string" ? value : void 0;
+}
+async function readJson3(path) {
+  if (!path) return void 0;
+  try {
+    return JSON.parse((await readFile26(path, "utf8")).replace(/^﻿/, ""));
+  } catch {
+    return void 0;
+  }
+}
+function record4(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// ../../packages/picker/src/index.ts
+var execFileAsync = promisify4(execFile4);
+
+// ../../packages/supervisor/src/config.ts
+import { readFile as readFile27 } from "node:fs/promises";
+var SUPERVISOR_CONFIG_FILE = "notched.supervisor.json";
+var MODEL_KINDS2 = ["fast", "balanced", "strong"];
+var MODEL_ID3 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
+async function loadSupervisorConfig(projectRoot, options = {}) {
+  const found = findConfigFile(projectRoot, SUPERVISOR_CONFIG_FILE);
+  if (!found) throw Object.assign(new Error(`No ${SUPERVISOR_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
+  const value = JSON.parse(await readFile27(found.path, "utf8"));
+  const result2 = validateSupervisorConfig(value);
+  if (!result2.config) throw new Error("Supervisor configuration is invalid.");
+  const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
+  if (own?.supervisor === void 0) return result2.config;
+  const layered = applySupervisorProfileSettings(result2.config, own.supervisor);
+  if (!layered.config) throw new Error(`Invalid Supervisor settings in ${own.path}: ${layered.errors.join(" ")}`);
+  return layered.config;
+}
+function applySupervisorProfileSettings(base, section) {
+  if (!record5(section)) return { errors: ["supervisor must be an object."] };
+  const errors = [];
+  exactKeys2(section, ["provider", "model", "kinds"], "supervisor", errors);
+  if (section.provider !== void 0 && section.model === void 0) errors.push("supervisor.model is required when supervisor.provider is set.");
+  if (errors.length) return { errors };
+  const newProvider = section.provider !== void 0 && section.provider !== base.provider;
+  const kinds = section.kinds !== void 0 ? section.kinds : newProvider ? void 0 : base.kinds;
+  const { kinds: _dropped, ...rest } = base;
+  return validateSupervisorConfig({
+    ...rest,
+    provider: section.provider ?? base.provider,
+    model: section.model ?? base.model,
+    ...kinds !== void 0 ? { kinds } : {}
+  });
+}
+function validateSupervisorConfig(value) {
+  const errors = [];
+  if (!record5(value)) return { errors: ["config must be an object"] };
+  exactKeys2(value, ["schemaVersion", "provider", "model", "kinds", "budgets", "maxDiffChars"], "config", errors);
+  if (value.kinds !== void 0) {
+    if (!record5(value.kinds)) errors.push("kinds must be an object of fast, balanced, and strong model IDs.");
+    else {
+      exactKeys2(value.kinds, [...MODEL_KINDS2], "kinds", errors);
+      for (const [kind, model] of Object.entries(value.kinds)) if (typeof model !== "string" || !MODEL_ID3.test(model)) errors.push(`kinds.${kind} must be a provider model ID.`);
+    }
+  }
+  if (value.schemaVersion !== "notched.supervisor/1") errors.push("schemaVersion must be 'notched.supervisor/1'.");
+  if (!isProviderId(value.provider)) errors.push(`provider must be one of: ${Object.keys(PROVIDERS).join(", ")}.`);
+  else if (!PROVIDERS[value.provider].structured) errors.push(`provider '${value.provider}' answers yes/no only and cannot return Supervisor's findings; choose a provider that returns JSON.`);
+  if (typeof value.model !== "string" || !value.model.trim() || !MODEL_ID3.test(value.model)) errors.push("model must be a non-empty provider model ID.");
+  else if (value.provider === "hosted" && !isHostedKind(value.model)) errors.push("model must be fast, balanced or strong on Notched Hosted, which picks the model itself.");
+  if (value.provider === "hosted" && record5(value.kinds) && Object.values(value.kinds).some((model) => !isHostedKind(model))) errors.push("kinds must name fast, balanced or strong on Notched Hosted.");
+  if (!record5(value.budgets)) errors.push("budgets must be an object.");
+  const budgets = record5(value.budgets) ? value.budgets : {};
+  exactKeys2(budgets, ["maxTotalTokens", "maxCostUsd", "maxTimeMs", "maxOutputTokens"], "budgets", errors);
+  integerRange2(budgets.maxTotalTokens, 1, 1e5, "budgets.maxTotalTokens", errors);
+  numberRange2(budgets.maxCostUsd, 1e-6, 100, "budgets.maxCostUsd", errors);
+  integerRange2(budgets.maxTimeMs, 1e3, 12e4, "budgets.maxTimeMs", errors);
+  integerRange2(budgets.maxOutputTokens, 32, 16384, "budgets.maxOutputTokens", errors);
+  integerRange2(value.maxDiffChars, 1e3, 2e5, "maxDiffChars", errors);
+  if (errors.length) return { errors };
+  return { config: {
+    schemaVersion: "notched.supervisor/1",
+    provider: value.provider,
+    model: value.model,
+    ...record5(value.kinds) && Object.keys(value.kinds).length > 0 ? { kinds: { ...value.kinds } } : {},
+    budgets,
+    maxDiffChars: value.maxDiffChars
+  }, errors };
+}
+function exactKeys2(object, allowed, path, errors) {
+  for (const key2 of Object.keys(object)) if (!allowed.includes(key2)) errors.push(`${path}.${key2} is not permitted.`);
+}
+function record5(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function integerRange2(value, min, max, field, errors) {
+  if (!Number.isSafeInteger(value) || value < min || value > max) errors.push(`${field} must be an integer from ${min} to ${max}.`);
+}
+function numberRange2(value, min, max, field, errors) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) errors.push(`${field} must be a number from ${min} to ${max}.`);
+}
+
+// src/modelSettings.ts
+var MAX_VALUE_LENGTH = 4096;
+var MAX_FILE_BYTES2 = 256 * 1024;
+var modelSettingsRoutes = async (url, method, request, response, helpers) => {
+  if (url.pathname === "/api/settings/models" && method === "GET") {
+    helpers.sendJson(response, 200, await readModelSettings(helpers.projectRoot, helpers.notchedRoot));
+    return true;
+  }
+  if (url.pathname === "/api/settings/model-source/preview" && method === "POST") {
+    const target = asRecord(await helpers.readJsonBody(request))["target"];
+    if (target !== "own" && target !== "hosted") helpers.fail(400, "target must be own or hosted.");
+    refuseProjectFile(helpers, COUNCIL_CONFIG_FILE);
+    const plan = await planModelSource(target, { projectRoot: helpers.projectRoot });
+    const token = helpers.previews.remember("model-source", plan);
+    helpers.sendJson(response, 200, { token, changes: [...plan.changes, ...plan.fixes.map(fixSentence)], fixes: plan.fixes });
+    return true;
+  }
+  if (url.pathname === "/api/settings/model-source/apply" && method === "POST") {
+    const plan = takePlan(helpers, "model-source", await helpers.readJsonBody(request));
+    const done = await applyModelSource(plan);
+    helpers.sendJson(response, 200, { done, settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
+    return true;
+  }
+  if (url.pathname === "/api/hosted/allowance" && method === "GET") {
+    helpers.sendJson(response, 200, await readHostedAllowance(helpers.projectRoot));
+    return true;
+  }
+  if (url.pathname === "/api/profile-settings/source/preview" && method === "POST") {
+    const body = asRecord(await helpers.readJsonBody(request));
+    const profileId = typeof body["profileId"] === "string" ? body["profileId"] : "";
+    const path = profileSettingsPath(profileId);
+    if (!path) helpers.fail(400, "Unknown Profile id.");
+    const target = body["target"];
+    if (target !== "own" && target !== "hosted" && target !== "default") helpers.fail(400, "target must be own, hosted or default.");
+    const name = typeof body["profileName"] === "string" && body["profileName"].trim() ? body["profileName"].trim().slice(0, 120) : profileId;
+    const machine = await readModelSettings(helpers.projectRoot, helpers.notchedRoot);
+    const sameAsMachine = target === "default" || target === "own" && machine.modelSource.source === "own";
+    let text4 = null;
+    const changes = [];
+    if (!sameAsMachine) {
+      if (!machine.council.settings || !machine.supervisor.settings) helpers.fail(409, "Council and Supervisor have no settings on this machine to start from. Set them up in Settings first.");
+      const sections = await profileSectionsFor(target, { projectRoot: helpers.projectRoot });
+      const council = applyCouncilProfileSettings(machine.council.settings, sections.council);
+      const supervisor = applySupervisorProfileSettings(machine.supervisor.settings, sections.supervisor);
+      if (!council.settings || !supervisor.config) helpers.fail(400, `These models aren't valid: ${[...council.errors, ...supervisor.errors].join(" ")}`);
+      text4 = `${JSON.stringify({ schemaVersion: PROFILE_SETTINGS_SCHEMA, council: sections.council, supervisor: sections.supervisor }, null, 2)}
+`;
+      changes.push(`Save ${name}'s own models in ${path}. Budgets stay the machine's.`);
+      changes.push(...council.settings.members.map((member) => `Council ${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`));
+      changes.push(`Supervisor: ${PROVIDERS[supervisor.config.provider].name}, ${supervisor.config.model}`);
+      const env = await loadProviderEnvironment(helpers.projectRoot);
+      changes.push(...modelFixes(council.settings, supervisor.config, env).map(fixSentence));
+    } else changes.push(`Remove ${path}: ${name} uses the models every Profile uses (${machine.modelSource.label}).`);
+    if (machine.council.source === "project" || machine.supervisor.source === "project") changes.push("This project has its own settings file, which still decides in this project.");
+    const token = helpers.previews.remember("profile-settings", { path, text: text4 });
+    helpers.sendJson(response, 200, { token, changes });
+    return true;
+  }
+  if (url.pathname === "/api/settings/keys/preview" && method === "POST") {
+    const body = asRecord(await helpers.readJsonBody(request));
+    const name = body["name"];
+    if (typeof name !== "string" || !PROVIDER_SETTINGS.includes(name)) helpers.fail(400, "Unknown setting name.");
+    const settingName = name;
+    const remove = body["remove"] === true;
+    let value = null;
+    if (!remove) {
+      const raw = body["value"];
+      if (typeof raw !== "string" || !raw.trim()) helpers.fail(400, "Enter a value.");
+      value = raw.trim();
+      if (value.length > MAX_VALUE_LENGTH || /[\r\n\0]/.test(value)) helpers.fail(400, "That value is too long or has a line break.");
+    }
+    const home = notchedHome();
+    const token = helpers.previews.remember("settings-key", { name: settingName, value });
+    const [sources, pluginState] = await Promise.all([describeProviderSettings(helpers.projectRoot), readPluginState()]);
+    const changes = [
+      remove ? `Remove ${settingName} from ${join27(home, ".env.local")}. Other lines are kept.` : `Save ${settingName} in ${join27(home, ".env.local")}. Other lines are kept; the value is never shown again.`,
+      ...sources[settingName] === "project" ? [`This project's own .env.local also sets ${settingName}, and it wins in this project.`] : [],
+      ...sources[settingName] === "environment" ? [`${settingName} is also set in the environment, which wins everywhere.`] : [],
+      ...sourceWithPlugin(sources[settingName], settingName, pluginState) === "plugin" ? [`The Notched plugin's settings in Claude Code also hold ${settingName}, and Claude Code sessions use that one. Change it there: /plugin, then Notched, then Configure options.`] : []
+    ];
+    helpers.sendJson(response, 200, { token, changes });
+    return true;
+  }
+  if (url.pathname === "/api/settings/keys/apply" && method === "POST") {
+    const plan = takePlan(helpers, "settings-key", await helpers.readJsonBody(request));
+    await writeEnvSetting(join27(notchedHome(), ".env.local"), plan.name, plan.value);
+    helpers.sendJson(response, 200, { done: [plan.value === null ? `Removed ${plan.name}.` : `Saved ${plan.name}.`], settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
+    return true;
+  }
+  if (url.pathname === "/api/settings/council/preview" && method === "POST") {
+    const body = asRecord(await helpers.readJsonBody(request));
+    refuseProjectFile(helpers, COUNCIL_CONFIG_FILE);
+    const parsed = validateCouncilSettings(body["settings"]);
+    if (!parsed.settings) helpers.fail(400, `These Council settings aren't valid: ${parsed.errors.join(" ")}`);
+    const settings = parsed.settings;
+    const text4 = councilSettingsFileText(settings);
+    const runtime = validateCouncilConfig(JSON.parse(text4));
+    if (!runtime.config) helpers.fail(409, `Council can't use these settings yet: ${runtime.errors.join(" ")}`);
+    const path = join27(notchedHome(), COUNCIL_CONFIG_FILE);
+    const token = helpers.previews.remember("settings-council", { path, text: text4 });
+    helpers.sendJson(response, 200, {
+      token,
+      changes: [
+        `Save Council settings in ${path}.`,
+        ...settings.members.map((member) => `${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`),
+        ...settings.triage ? [`Quick check first: ${settings.triage.models.map((item) => `${PROVIDERS[item.provider].name} (${item.model})`).join(", then ")}`] : ["No quick check first: every prompt is planned."],
+        `Budget per prompt: ${settings.budgets.maxTotalTokens} tokens, $${settings.budgets.maxCostUsd}, ${Math.round(settings.budgets.maxTimeMs / 1e3)} s.`
+      ]
+    });
+    return true;
+  }
+  if (url.pathname === "/api/settings/supervisor/preview" && method === "POST") {
+    const body = asRecord(await helpers.readJsonBody(request));
+    refuseProjectFile(helpers, SUPERVISOR_CONFIG_FILE);
+    const parsed = validateSupervisorConfig(body["settings"]);
+    if (!parsed.config) helpers.fail(400, `These Supervisor settings aren't valid: ${parsed.errors.join(" ")}`);
+    const config = parsed.config;
+    const path = join27(notchedHome(), SUPERVISOR_CONFIG_FILE);
+    const token = helpers.previews.remember("settings-supervisor", { path, text: `${JSON.stringify(config, null, 2)}
+` });
+    helpers.sendJson(response, 200, {
+      token,
+      changes: [
+        `Save Supervisor settings in ${path}.`,
+        `Final review (Strict): ${PROVIDERS[config.provider].name}, ${config.model}.`,
+        `Profiles that ask for a model kind: ${["fast", "balanced", "strong"].map((kind) => `${kind} ${config.kinds?.[kind] ?? `${config.model} (the model above)`}`).join(", ")}.`,
+        `Budget per review: ${config.budgets.maxTotalTokens} tokens, $${config.budgets.maxCostUsd}, ${Math.round(config.budgets.maxTimeMs / 1e3)} s.`
+      ]
+    });
+    return true;
+  }
+  if (url.pathname === "/api/profile-settings" && method === "GET") {
+    const profileId = url.searchParams.get("profileId") ?? "";
+    if (!profileSettingsPath(profileId)) helpers.fail(400, "Unknown Profile id.");
+    helpers.sendJson(response, 200, await readProfileModels(helpers.projectRoot, helpers.notchedRoot, profileId));
+    return true;
+  }
+  if (url.pathname === "/api/profile-settings/preview" && method === "POST") {
+    const body = asRecord(await helpers.readJsonBody(request));
+    const profileId = typeof body["profileId"] === "string" ? body["profileId"] : "";
+    const path = profileSettingsPath(profileId);
+    if (!path) helpers.fail(400, "Unknown Profile id.");
+    const name = typeof body["profileName"] === "string" && body["profileName"].trim() ? body["profileName"].trim().slice(0, 120) : profileId;
+    const machine = await readModelSettings(helpers.projectRoot, helpers.notchedRoot);
+    const council = body["council"] ?? null;
+    const supervisor = body["supervisor"] ?? null;
+    const changes = [];
+    if (council !== null) {
+      if (!machine.council.settings) helpers.fail(409, "Council has no settings on this machine to start from. Set them up in Settings first.");
+      const layered = applyCouncilProfileSettings(machine.council.settings, council);
+      if (!layered.settings) helpers.fail(400, `These Council models aren't valid: ${layered.errors.join(" ")}`);
+      changes.push(...layered.settings.members.map((member) => `Council ${capitalize(member.id)}: ${PROVIDERS[member.provider].name}, ${member.model}`));
+      if (machine.council.source === "project") changes.push(`This project has its own ${COUNCIL_CONFIG_FILE}, which still decides in this project.`);
+      if (machine.council.isDefault) changes.push("Council has no settings saved on this machine yet; this Profile's models apply once Council is set up in Settings.");
+    } else changes.push("Council: the same models as every Profile.");
+    if (supervisor !== null) {
+      if (!machine.supervisor.settings) helpers.fail(409, "Supervisor has no settings on this machine to start from. Set them up in Settings first.");
+      const layered = applySupervisorProfileSettings(machine.supervisor.settings, supervisor);
+      if (!layered.config) helpers.fail(400, `These Supervisor models aren't valid: ${layered.errors.join(" ")}`);
+      const config = layered.config;
+      changes.push(`Supervisor: ${PROVIDERS[config.provider].name}, ${config.model}`);
+      if (machine.supervisor.source === "project") changes.push(`This project has its own ${SUPERVISOR_CONFIG_FILE}, which still decides in this project.`);
+      if (machine.supervisor.isDefault) changes.push("Supervisor has no settings saved on this machine yet; this Profile's models apply once Supervisor is set up in Settings.");
+    } else changes.push("Supervisor: the same model as every Profile.");
+    const text4 = council === null && supervisor === null ? null : `${JSON.stringify({ schemaVersion: PROFILE_SETTINGS_SCHEMA, ...council !== null ? { council } : {}, ...supervisor !== null ? { supervisor } : {} }, null, 2)}
+`;
+    changes.unshift(text4 === null ? `Remove ${path}: ${name} uses the models every Profile uses.` : `Save ${name}'s own models in ${path}. Budgets stay the machine's.`);
+    const token = helpers.previews.remember("profile-settings", { path, text: text4 });
+    helpers.sendJson(response, 200, { token, changes });
+    return true;
+  }
+  if (url.pathname === "/api/profile-settings/apply" && method === "POST") {
+    const plan = takePlan(helpers, "profile-settings", await helpers.readJsonBody(request));
+    if (plan.text === null) await rm9(plan.path, { force: true });
+    else await writeFileAtomic(plan.path, plan.text);
+    helpers.sendJson(response, 200, { done: [plan.text === null ? `Removed ${plan.path}.` : `Saved ${plan.path}.`] });
+    return true;
+  }
+  for (const kind of ["council", "supervisor"]) {
+    if (url.pathname === `/api/settings/${kind}/apply` && method === "POST") {
+      const plan = takePlan(helpers, `settings-${kind}`, await helpers.readJsonBody(request));
+      await writeFileAtomic(plan.path, plan.text);
+      helpers.sendJson(response, 200, { done: [`Saved ${plan.path}.`], settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
+      return true;
+    }
+  }
+  return false;
+};
+async function readModelSettings(projectRoot, notchedRoot) {
+  const home = notchedHome();
+  const [sources, pluginState, env] = await Promise.all([describeProviderSettings(projectRoot), readPluginState(), usableEnvironment(projectRoot)]);
+  const where = (source2) => source2 === "environment" ? "set in the environment" : source2 === "plugin" ? "in the Notched plugin's settings in Claude Code (/plugin, then Notched, then Configure options)" : source2 === "project" ? "in this project's .env.local" : source2 === "machine" ? `in ${join27(home, ".env.local")}` : "not set";
+  const source = (name) => sourceWithPlugin(sources[name], name, pluginState);
+  const council = await readEditable(projectRoot, notchedRoot, COUNCIL_CONFIG_FILE, (value) => {
+    const parsed = validateCouncilSettings(value);
+    return parsed.settings ? { value: parsed.settings } : { problem: parsed.errors.join(" ") };
+  });
+  const supervisor = await readEditable(projectRoot, notchedRoot, SUPERVISOR_CONFIG_FILE, (value) => {
+    const parsed = validateSupervisorConfig(value);
+    return parsed.config ? { value: parsed.config } : { problem: parsed.errors.join(" ") };
+  });
+  return {
+    notchedHome: home,
+    providers: PROVIDER_IDS.map((id) => {
+      const info = PROVIDERS[id];
+      const names = [info.keyVariable, ...info.extraVariables];
+      return {
+        id,
+        name: info.name,
+        note: info.note,
+        structured: info.structured,
+        reportsCost: info.reportsCost,
+        keyRequired: info.keyRequired,
+        // Keys and the Notched token are secrets: typed into a password field and never shown again.
+        variables: names.map((name) => ({ name, secret: /_(KEY|TOKEN)$/.test(name), source: source(name), where: where(source(name)) }))
+      };
+    }),
+    councilRuntimeProviders: COUNCIL_RUNTIME_PROVIDERS,
+    council,
+    supervisor,
+    modelSource: sourceView(council.settings, supervisor.settings, env),
+    hosted: { connected: providerReady("hosted", env), missing: [PROVIDERS.hosted.keyVariable, ...PROVIDERS.hosted.extraVariables].filter((name) => !env[name]) }
+  };
+}
+function sourceView(council, supervisor, env) {
+  const source = modelSourceOf(council, supervisor);
+  return { source, label: modelSourceLabel(source, council, supervisor), fixes: modelFixes(council, supervisor, env) };
+}
+async function usableEnvironment(projectRoot) {
+  const [env, pluginState] = await Promise.all([loadProviderEnvironment(projectRoot), readPluginState()]);
+  for (const name of pluginState?.pluginSettings ?? []) env[name] ??= "held by the plugin";
+  return env;
+}
+async function readHostedAllowance(projectRoot) {
+  const env = await loadProviderEnvironment(projectRoot);
+  if (!providerReady("hosted", env)) return { state: "not-connected" };
+  try {
+    const allowance = await createProvider("hosted", { projectRoot, getEnvironment: async () => env }).allowance();
+    return { state: "ok", ...allowance };
+  } catch (error) {
+    if (error instanceof HostedError) return { state: "refused", code: error.code, message: error.message, ...error.periodEndsAt ? { periodEndsAt: error.periodEndsAt } : {} };
+    return { state: "unreachable", message: "Notched Hosted could not be reached." };
+  }
+}
+function fixSentence(fix) {
+  return fix.kind === "hosted" ? `${fix.users.join(" and ")} will not run until a Notched account is connected (${fix.variables.join(" and ")}): sign in on the Account screen.` : `${fix.users.join(" and ")} will not run until ${fix.variables.join(" and ")} is added: ${fix.action} in Settings.`;
+}
+async function readProfileModels(projectRoot, notchedRoot, profileId) {
+  const machine = await readModelSettings(projectRoot, notchedRoot);
+  let own = null;
+  let problem = null;
+  try {
+    const read = await readProfileSettings(profileId);
+    if (read) own = { ...read.council !== void 0 ? { council: read.council } : {}, ...read.supervisor !== void 0 ? { supervisor: read.supervisor } : {} };
+  } catch (error) {
+    problem = error instanceof Error ? error.message : String(error);
+  }
+  const layer = (config, section, apply) => {
+    if (config.source === "project" || section === void 0 || !config.settings) return { source: config.source, machine: config.settings, effective: config.settings, own: false };
+    const layered = apply(config.settings, section);
+    if (!layered.value) problem ??= layered.errors.join(" ");
+    return { source: config.source, machine: config.settings, effective: layered.value ?? config.settings, own: layered.value !== void 0 };
+  };
+  const council = layer(machine.council, own?.council, (base, section) => {
+    const result2 = applyCouncilProfileSettings(base, section);
+    return { ...result2.settings ? { value: result2.settings } : {}, errors: result2.errors };
+  });
+  const supervisor = layer(machine.supervisor, own?.supervisor, (base, section) => {
+    const result2 = applySupervisorProfileSettings(base, section);
+    return { ...result2.config ? { value: result2.config } : {}, errors: result2.errors };
+  });
+  const env = await usableEnvironment(projectRoot);
+  return {
+    profileId,
+    path: profileSettingsPath(profileId),
+    own,
+    problem,
+    providers: machine.providers.map(({ id, name, structured }) => ({ id, name, structured })),
+    councilRuntimeProviders: machine.councilRuntimeProviders,
+    council,
+    supervisor,
+    modelSource: { ...sourceView(council.effective, supervisor.effective, env), machine: machine.modelSource, own: council.own || supervisor.own }
+  };
+}
+async function readProfileSources(projectRoot, notchedRoot, profileIds) {
+  const machine = await readModelSettings(projectRoot, notchedRoot);
+  const profiles = {};
+  for (const profileId of new Set(profileIds)) {
+    if (!profileSettingsPath(profileId)) continue;
+    const read = await readProfileSettings(profileId).catch(() => void 0);
+    if (!read || read.council === void 0 && read.supervisor === void 0) continue;
+    const council = machine.council.source !== "project" && read.council !== void 0 && machine.council.settings ? applyCouncilProfileSettings(machine.council.settings, read.council).settings ?? machine.council.settings : machine.council.settings;
+    const supervisor = machine.supervisor.source !== "project" && read.supervisor !== void 0 && machine.supervisor.settings ? applySupervisorProfileSettings(machine.supervisor.settings, read.supervisor).config ?? machine.supervisor.settings : machine.supervisor.settings;
+    profiles[profileId] = modelSourceOf(council, supervisor);
+  }
+  return { machine: machine.modelSource, profiles };
+}
+async function readEditable(projectRoot, notchedRoot, file, parse) {
+  const found = findConfigFile(projectRoot, file);
+  const path = found?.path ?? join27(notchedRoot, file);
+  let parsedValue;
+  try {
+    const text4 = await readFile28(path, "utf8");
+    if (text4.length > MAX_FILE_BYTES2) throw new Error("too large");
+    parsedValue = JSON.parse(text4.replace(/^﻿/, ""));
+  } catch {
+    return { source: found ? found.source : "none", path: found?.path ?? null, settings: null, isDefault: !found, problem: found ? "The settings file could not be read." : null };
+  }
+  const parsed = parse(parsedValue);
+  return { source: found ? found.source : "none", path: found?.path ?? null, settings: parsed.value ?? null, isDefault: !found, problem: parsed.problem ?? null };
+}
+function takePlan(helpers, kind, body) {
+  const record6 = asRecord(body);
+  if (record6["confirm"] !== true) helpers.fail(400, "Saving needs an explicit confirm after the preview.");
+  const token = record6["token"];
+  if (typeof token !== "string" || !token) helpers.fail(400, "The preview token is required.");
+  const plan = helpers.previews.take(kind, token);
+  if (!plan) helpers.fail(400, "Unknown, expired, or already used preview. Preview again.");
+  return plan;
+}
+function refuseProjectFile(helpers, file) {
+  const found = findConfigFile(helpers.projectRoot, file);
+  if (found?.source === "project") helpers.fail(409, `This project has its own ${file}, which decides here. Edit that file in the project instead.`);
+}
+async function writeEnvSetting(path, name, value) {
+  let lines = [];
+  try {
+    const text4 = await readFile28(path, "utf8");
+    if (text4.length > MAX_FILE_BYTES2) throw new Error(`${path} is too large to edit safely.`);
+    lines = text4.split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const matches = (line) => new RegExp(`^\\s*${name}\\s*=`).test(line);
+  const kept = lines.filter((line) => !matches(line));
+  if (value !== null) kept.push(`${name}=${quoteEnv(value)}`);
+  await writeFileAtomic(path, kept.length ? `${kept.join("\n")}
+` : "", 384);
+}
+function quoteEnv(value) {
+  if (!/[\s#'"]/.test(value)) return value;
+  return value.includes('"') ? `'${value}'` : `"${value}"`;
+}
+async function writeFileAtomic(path, text4, mode = 420) {
+  await mkdir18(join27(path, ".."), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID8()}.tmp`;
+  try {
+    await writeFile16(temporary, text4, { encoding: "utf8", flag: "wx", mode });
+    await chmod(temporary, mode).catch(() => void 0);
+    await rename9(temporary, path);
+  } finally {
+    await rm9(temporary, { force: true }).catch(() => void 0);
+  }
+}
+function asRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+}
+function capitalize(text4) {
+  return text4.charAt(0).toUpperCase() + text4.slice(1);
+}
+
+// src/hostedAccount.ts
+var SIGN_IN_TTL_MS = 10 * 6e4;
+var MAX_PENDING = 20;
+var CALLBACK_PATH = "/hosted/callback";
+var pending = /* @__PURE__ */ new Map();
+var hostedAccountRoutes = async (url, method, request, response, helpers) => {
+  if (url.pathname === "/api/hosted/account" && method === "GET") {
+    helpers.sendJson(response, 200, await readHostedAccount(helpers.projectRoot));
+    return true;
+  }
+  if (url.pathname === "/api/hosted/signin" && method === "POST") {
+    const env = await loadProviderEnvironment(helpers.projectRoot);
+    let baseUrl;
+    try {
+      baseUrl = hostedBaseUrl(env);
+    } catch (error) {
+      helpers.fail(400, error instanceof Error ? error.message : String(error));
+    }
+    const port = Number(url.port);
+    if (!Number.isInteger(port) || port <= 0) helpers.fail(503, "The local server is still starting.");
+    const now = Date.now();
+    for (const [key2, item] of pending) if (item.expiresAt < now) pending.delete(key2);
+    while (pending.size >= MAX_PENDING) pending.delete(pending.keys().next().value);
+    const state = randomBytes(24).toString("base64url");
+    const verifier = randomBytes(32).toString("base64url");
+    const redirectUri = `http://127.0.0.1:${port}${CALLBACK_PATH}`;
+    pending.set(state, { verifier, redirectUri, baseUrl, expiresAt: now + SIGN_IN_TTL_MS });
+    const challenge = createHash9("sha256").update(verifier).digest("base64url");
+    const signInUrl = hostedConnectUrl(baseUrl, { redirectUri, state, codeChallenge: challenge, device: hostname() || "this computer" });
+    const opened = await openInBrowser(signInUrl);
+    helpers.sendJson(response, 200, { url: signInUrl, opened });
+    return true;
+  }
+  if (url.pathname === "/api/hosted/signout/preview" && method === "POST") {
+    const source = await tokenSource(helpers.projectRoot);
+    if (source === "missing") helpers.fail(409, "No Notched account is connected on this computer.");
+    if (source !== "machine") helpers.fail(409, elsewhere(source));
+    const path = join28(notchedHome(), ".env.local");
+    const token = helpers.previews.remember("hosted-signout", { path });
+    helpers.sendJson(response, 200, { token, changes: [
+      "Revoke this computer's Notched token on Notched Hosted, so it can no longer be used anywhere.",
+      `Remove NOTCHED_HOSTED_TOKEN from ${path}.`,
+      "Council and Supervisor on Notched Hosted stop working here until you sign in again; your own keys are not touched."
+    ] });
+    return true;
+  }
+  if (url.pathname === "/api/hosted/signout/apply" && method === "POST") {
+    const body = await helpers.readJsonBody(request);
+    if (body?.["confirm"] !== true || typeof body["token"] !== "string") helpers.fail(400, "Signing out needs an explicit confirm after the preview.");
+    const plan = helpers.previews.take("hosted-signout", body["token"]);
+    if (!plan) helpers.fail(400, "Unknown, expired, or already used preview. Preview again.");
+    const done = [];
+    try {
+      await createProvider("hosted", { projectRoot: helpers.projectRoot }).revokeToken();
+      done.push("Revoked the token on Notched Hosted.");
+    } catch {
+      done.push("Notched Hosted could not be reached, so the token was not revoked there; revoke it on notched.dev (Account, Tokens).");
+    }
+    await writeEnvSetting(plan.path, "NOTCHED_HOSTED_TOKEN", null);
+    done.push("Removed the token from this computer.");
+    helpers.sendJson(response, 200, { done, account: await readHostedAccount(helpers.projectRoot) });
+    return true;
+  }
+  return false;
+};
+var lastSignIn = null;
+async function hostedCallback(url) {
+  const result2 = await finishSignIn(url);
+  if (result2.outcome !== "expired") lastSignIn = { ...result2, at: Date.now() };
+  return result2;
+}
+async function finishSignIn(url) {
+  const state = url.searchParams.get("state") ?? "";
+  const item = pending.get(state);
+  if (!item || item.expiresAt < Date.now()) return { outcome: "expired" };
+  pending.delete(state);
+  if (url.searchParams.get("error")) return { outcome: "cancelled" };
+  const code = url.searchParams.get("code");
+  if (!code) return { outcome: "failed" };
+  try {
+    const { token } = await exchangeHostedConnectCode(item.baseUrl, { code, codeVerifier: item.verifier, redirectUri: item.redirectUri });
+    await writeEnvSetting(join28(notchedHome(), ".env.local"), "NOTCHED_HOSTED_TOKEN", token);
+    return { outcome: "connected" };
+  } catch (error) {
+    return { outcome: "failed", ...error instanceof HostedError ? { code: error.code } : {} };
+  }
+}
+var CALLBACK_TEXT = {
+  connected: ["Signed in", "This computer is connected to your Notched account. Notched is open again; you can close this tab."],
+  cancelled: ["Sign-in cancelled", "Nothing changed. You can close this tab."],
+  expired: ["This sign-in has expired", "It took too long or was already used. Start again in Notched, Account."],
+  failed: ["Sign-in did not finish", "Notched Hosted did not accept the code. Start again in Notched, Account."]
+};
+function callbackPage(outcome) {
+  const [title, text4] = CALLBACK_TEXT[outcome];
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} \xB7 Notched</title><link rel="stylesheet" href="/styles.css"></head><body><main class="callback-page"><h1>${title}</h1><p>${text4}</p></main></body></html>`;
+}
+async function readHostedAccount(projectRoot) {
+  const env = await loadProviderEnvironment(projectRoot);
+  let address;
+  try {
+    address = hostedBaseUrl(env);
+  } catch {
+    address = env.NOTCHED_HOSTED_URL ?? "";
+  }
+  const manageUrl = manageAddress(address);
+  const source = await tokenSource(projectRoot);
+  if (source === "missing") return { state: "not-connected", address, manageUrl, lastSignIn };
+  if (source === "plugin") return { state: "unreachable", message: "The Notched plugin in Claude Code holds this computer's token, so Desktop cannot use it to show the account. Claude Code sessions use it.", tokenSource: source, address, manageUrl };
+  try {
+    const account = await createProvider("hosted", { projectRoot, getEnvironment: async () => env }).account();
+    return { state: "ok", ...account, tokenSource: source, address, manageUrl };
+  } catch (error) {
+    if (error instanceof HostedError) return { state: "refused", code: error.code, message: error.message, tokenSource: source, address, manageUrl };
+    return { state: "unreachable", message: "Notched Hosted could not be reached.", tokenSource: source, address, manageUrl };
+  }
+}
+async function tokenSource(projectRoot) {
+  const sources = await describeProviderSettings(projectRoot);
+  return sourceWithPlugin(sources.NOTCHED_HOSTED_TOKEN, "NOTCHED_HOSTED_TOKEN", await readPluginState());
+}
+function elsewhere(source) {
+  if (source === "project") return "This project's own .env.local holds the Notched token; remove NOTCHED_HOSTED_TOKEN there.";
+  if (source === "environment") return "The Notched token is set in the environment; unset NOTCHED_HOSTED_TOKEN where it is set.";
+  return "The Notched plugin holds the token; change it in Claude Code: /plugin, then Notched, then Configure options.";
+}
+function manageAddress(address) {
+  try {
+    if (!address || address === HOSTED_DEFAULT_URL) return "https://notched.dev/account";
+    return new URL("/account", new URL(address).origin).toString();
+  } catch {
+    return "https://notched.dev/account";
+  }
+}
+var opener = defaultOpener;
+function openInBrowser(url) {
+  return opener(url);
+}
+function defaultOpener(url) {
+  return new Promise((resolve14) => {
+    const [command, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
+    try {
+      const child = spawn2(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+      child.once("error", () => resolve14(false));
+      child.once("spawn", () => {
+        child.unref();
+        resolve14(true);
+      });
+    } catch {
+      resolve14(false);
+    }
+  });
+}
+
+// src/server.ts
+import { randomUUID as randomUUID10 } from "node:crypto";
+import { lstat as lstat5, readFile as readFile36 } from "node:fs/promises";
+import { dirname as dirname11, extname, join as join37, normalize as normalize2, resolve as resolve13, sep as sep4 } from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
+
+// src/projectProfile.ts
+import { realpath as realpath3 } from "node:fs/promises";
+import { join as join29 } from "node:path";
+
+// src/flowView.ts
+var RULE_WORDS = {
+  "notched-state": "changing Notched's own records or settings",
+  "skip-verification": "skipping verification (--no-verify)",
+  "check-changed": "changing what is checked",
+  "repeat-without-change": "repeating a command without changing anything",
+  "test-disabled": "switching off a test",
+  "edit-churn": "editing the same file over and over"
+};
+var ACTION_WORDS = { off: "off", nudge: "warns", block: "stops it", ask: "stops it to ask you" };
+function flowView(entry, editionId2) {
+  let nodes;
+  try {
+    nodes = compileProfileEdition(entry.package, editionId2).nodes;
+  } catch (error) {
+    return { nodes: [], problem: error instanceof Error ? error.message : String(error) };
+  }
+  return { nodes: nodes.map(nodeView) };
+}
+function withFlows(entry) {
+  const { package: _package, intensities, ...card } = entry;
+  return { ...card, intensities: intensities.map((intensity) => ({ ...intensity, flow: flowView(entry, intensity.id) })) };
+}
+function nodeView(node) {
+  const view3 = { moment: node.moment, type: node.type, title: titleFor(node) };
+  const detail = detailFor(node);
+  if (detail) view3.detail = detail;
+  const model = node.model ?? node.judge?.model;
+  if (model) view3.model = modelWords(model);
+  if (isSealed(node)) view3.sealed = true;
+  if (node.when) view3.when = conditionWords(node.when);
+  const blocks = node.settings.blocks;
+  if (blocks === "never" || blocks === "fail" || blocks === "unknown") view3.blocks = blocks;
+  if (node.builtin) view3.builtin = node.builtin;
+  if (node.type === "council") view3.requirements = node.settings.requirements === "guidance" ? "guidance" : "required";
+  return view3;
+}
+function titleFor(node) {
+  switch (node.type) {
+    case "triage":
+      return "Quick check: does the prompt ask for a change?";
+    case "context":
+      return "Prepares what the planners see";
+    case "council":
+      return node.builtin === "council-config" ? "Council plans to-dos (from this machine's Council settings)" : `Council plans to-dos (${(node.members ?? []).map((member) => member.persona).join(", ") || "its members"})`;
+    case "agent-guidance":
+      return "Gives your agent this Profile's guidance";
+    case "supervisor-rules":
+      return node.builtin === "supervisor-default-rules" ? "Watches each tool call with Notched's rules" : "Watches each tool call with this Profile's rules";
+    case "supervisor-model":
+      return "A model looks when a rule flags something";
+    case "checks":
+      return "Runs your project's checks";
+    case "evaluator":
+      return node.builtin === "claims-review" ? "Supervisor reviews the agent's claims (model judgment)" : "A model judges the result (model judgment)";
+    case "guard":
+      return "Notched checks itself, no model";
+    case "gate":
+      return "Decides: passed, failed, or not sure";
+    default:
+      return `Not supported here yet (${node.role ?? node.type})`;
+  }
+}
+function detailFor(node) {
+  switch (node.type) {
+    case "council": {
+      const todos = node.settings.requirements === "guidance" ? "To-dos guide the agent." : "The agent must account for every to-do.";
+      return node.judge ? `${todos} A judge merges the proposals.` : todos;
+    }
+    case "supervisor-rules": {
+      if (!node.rules || Object.keys(node.rules).length === 0) return "Built-in rules at their defaults.";
+      return Object.entries(node.rules).map(([rule, setting]) => `${RULE_WORDS[rule] ?? rule}: ${ACTION_WORDS[setting?.action ?? DEFAULT_RULE_ACTIONS[rule] ?? "nudge"] ?? setting?.action}${setting?.limit ? ` (after ${setting.limit})` : ""}`).join("; ");
+    }
+    case "checks": {
+      const required = node.settings.required;
+      return Array.isArray(required) && required.length ? `Must pass: ${required.join(", ")}.` : "Every check the project defines.";
+    }
+    case "guard":
+      return (node.guards ?? []).map(guardWords).join("; ");
+    case "agent-guidance":
+    case "evaluator":
+    case "supervisor-model":
+      return node.summary;
+    default:
+      return node.summary;
+  }
+}
+function guardWords(check) {
+  switch (check.kind) {
+    case "dependencies-unchanged":
+      return "no dependencies added or changed";
+    case "tests-not-removed":
+      return "no tests removed";
+    case "files-unchanged":
+      return `files matching ${check.glob} unchanged`;
+    case "no-new-files":
+      return `no new files matching ${check.glob}`;
+  }
+}
+function conditionWords(condition) {
+  switch (condition.kind) {
+    case "triage.changeRequested":
+      return "only when the prompt asks for a change";
+    case "checks.passed":
+      return "only when the checks passed";
+    case "checks.failed":
+      return "only when a check failed";
+    case "attempt-below":
+      return `only on the first ${condition.limit - 1} attempt(s)`;
+    case "supervisor.flagged":
+      return `only when Supervisor flagged ${RULE_WORDS[condition.rule] ?? condition.rule}`;
+    case "files.changed":
+      return `only when files matching ${condition.glob} changed`;
+  }
+}
+function modelWords(model) {
+  const kind = { fast: "a fast model", balanced: "a balanced model", strong: "a strong model" }[model.kind];
+  if (model.pinned) return `${kind}: always ${model.pinned}`;
+  if (model.prefer) return `${kind}, preferably ${model.prefer}`;
+  return kind;
+}
+function isSealed(node) {
+  const prompts = [node.prompt, node.judge?.prompt, ...(node.members ?? []).map((member) => member.prompt)];
+  return prompts.some((prompt) => prompt !== void 0 && "sealed" in prompt);
+}
+
+// src/projectProfile.ts
+var ProjectProfileError = class extends Error {
+  constructor(status2, message2) {
+    super(message2);
+    this.status = status2;
+  }
+  status;
+};
+async function projectFile(projectRoot) {
+  const rootReal = await realpath3(projectRoot);
+  return join29(rootReal, PROJECT_PROFILE_FILE);
+}
+function projectView(project, entries, file) {
+  const selection = project.state === "ok" ? project.selection : null;
+  return {
+    state: project.state,
+    selection,
+    errors: project.state === "invalid" ? project.errors : [],
+    problem: selection ? validateProjectProfileSelection(selection, entries) : [],
+    file
+  };
+}
+async function readLibraryPage(projectRoot) {
+  const [listing, project, file] = await Promise.all([listedLibrary(), readProjectProfile(projectRoot), projectFile(projectRoot)]);
+  return { entries: listing.all.map((entry) => withFlows(entry)), invalid: listing.invalid, project: projectView(project, listing.all, file), projectRoot };
+}
+async function readProfilePage(projectRoot, profileId, version) {
+  const listing = await listedLibrary();
+  const entry = listing.all.find((item) => item.profileId === profileId && item.version === version);
+  if (!entry) throw new ProjectProfileError(404, `Profile ${profileId}@${version} is not in the library.`);
+  const [project, file] = await Promise.all([readProjectProfile(projectRoot), projectFile(projectRoot)]);
+  return { entry: withFlows(entry), project: projectView(project, listing.all, file) };
+}
+
+// src/machine.ts
+import { readFile as readFile29 } from "node:fs/promises";
+var MAX_CONFIG_BYTES = 512 * 1024;
+function providerSourceText(source, home) {
+  if (source === "environment") return "set in the environment";
+  if (source === "plugin") return "found in the Notched plugin's settings in Claude Code";
+  if (source === "project") return "found in this project's .env.local";
+  if (source === "machine") return `found in ${home}/.env.local`;
+  return "missing";
+}
+function configWhere(source, path, home) {
+  return source === "project" ? "this project's own file" : `Notched's per-machine folder (${home})`;
+}
+async function readConfig(file, home) {
+  const view3 = { source: file.source, path: file.path, where: configWhere(file.source, file.path, home), provider: null, model: null, triage: null, memberCount: null };
+  let parsed;
+  try {
+    const text4 = await readFile29(file.path, "utf8");
+    if (text4.length > MAX_CONFIG_BYTES) return view3;
+    parsed = JSON.parse(text4);
+  } catch {
+    return view3;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return view3;
+  const record6 = parsed;
+  if (typeof record6["provider"] === "string") view3.provider = record6["provider"];
+  if (typeof record6["model"] === "string") view3.model = record6["model"];
+  if (Array.isArray(record6["members"])) {
+    view3.memberCount = record6["members"].length;
+    const first = record6["members"].find((member) => typeof member === "object" && member !== null && !Array.isArray(member));
+    if (first) {
+      if (view3.provider === null && typeof first["provider"] === "string") view3.provider = first["provider"];
+      if (view3.model === null && typeof first["model"] === "string") view3.model = first["model"];
+    }
+  }
+  const triage = record6["triage"];
+  if (typeof triage === "object" && triage !== null && !Array.isArray(triage)) {
+    const triageRecord = triage;
+    const provider = ["jev", "openrouter"].find((id) => typeof triageRecord[id] === "object" && triageRecord[id] !== null) ?? null;
+    const inner = provider ? triageRecord[provider] : void 0;
+    view3.triage = { provider, model: inner && typeof inner["model"] === "string" ? inner["model"] : null };
+  }
+  return view3;
+}
+async function readSettings(projectRoot) {
+  const home = notchedHome();
+  const [install, raw, pluginState] = await Promise.all([notchedInstallStatus(projectRoot), describeProviderSettings(projectRoot), readPluginState()]);
+  const sources = { OPENROUTER_API_KEY: sourceWithPlugin(raw.OPENROUTER_API_KEY, "OPENROUTER_API_KEY", pluginState), JEV_API_KEY: sourceWithPlugin(raw.JEV_API_KEY, "JEV_API_KEY", pluginState) };
+  const councilFile = findConfigFile(projectRoot, "notched.council.json");
+  const supervisorFile = findConfigFile(projectRoot, "notched.supervisor.json");
+  const [council, supervisor] = await Promise.all([
+    councilFile ? readConfig(councilFile, home) : Promise.resolve(null),
+    supervisorFile ? readConfig(supervisorFile, home) : Promise.resolve(null)
+  ]);
+  return {
+    notchedHome: home,
+    install,
+    plugin: pluginInUse(pluginState),
+    providers: [
+      { id: "openrouter", label: "OpenRouter", setting: "OPENROUTER_API_KEY", source: sources.OPENROUTER_API_KEY, where: providerSourceText(sources.OPENROUTER_API_KEY, home) },
+      { id: "jev", label: "Jev", setting: "JEV_API_KEY", source: sources.JEV_API_KEY, where: providerSourceText(sources.JEV_API_KEY, home) }
+    ],
+    council,
+    supervisor
+  };
+}
+
+// src/home.ts
+import { existsSync as existsSync5 } from "node:fs";
+import { readFile as readFile33 } from "node:fs/promises";
+import { basename as basename3, join as join34, resolve as resolve12 } from "node:path";
+
+// src/editions.ts
+import { readdir as readdir8 } from "node:fs/promises";
+
+// src/hookEditions.ts
+import { mkdtemp, rm as rm10, writeFile as writeFile17 } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as join30 } from "node:path";
+var CACHE_MS = 5e3;
+var cache = /* @__PURE__ */ new Map();
+function forgetHookEditions() {
+  cache.clear();
+}
+function hookEditions(projectRoot, environment = process.env) {
+  const hit = cache.get(projectRoot);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.view;
+  const view3 = askInstalledHookEditions({ projectRoot }, environment);
+  cache.set(projectRoot, { at: Date.now(), view: view3 });
+  return view3;
+}
+async function hookEditionsForPackage(packageText, fileName, projectRoot, environment = process.env) {
+  const dir = await mkdtemp(join30(tmpdir(), "notched-edition-check-"));
+  try {
+    await writeFile17(join30(dir, fileName), packageText, "utf8");
+    return await askInstalledHookEditions({ projectRoot, libraryDir: dir }, environment);
+  } finally {
+    await rm10(dir, { recursive: true, force: true }).catch(() => void 0);
+  }
+}
+
+// src/editions.ts
+function editionSummary(choice, entries) {
+  if (choice.state === "none") return { state: "none", source: null, where: null, editionId: null, editionName: null, key: null, found: false, errors: [], selection: null };
+  if (choice.state === "invalid") return { state: "invalid", source: choice.source, where: choice.where, editionId: null, editionName: null, key: null, found: false, errors: choice.errors, selection: null };
+  const entry = entries.find((item) => item.profileId === choice.selection.profileId && item.version === choice.selection.version);
+  const edition = entry?.intensities.find((intensity) => intensity.id === choice.selection.intensityId);
+  const editionId2 = edition?.editionId ?? `${choice.selection.profileId}@${choice.selection.version}/${choice.selection.intensityId}`;
+  return {
+    state: "ok",
+    source: choice.source,
+    where: choice.where,
+    editionId: editionId2,
+    key: `${editionId2}@${choice.selection.version}`,
+    editionName: edition?.editionName ?? `${choice.selection.profileId} ${choice.selection.version} \xB7 ${choice.selection.intensityId}`,
+    found: edition !== void 0,
+    errors: [],
+    selection: { profileId: choice.selection.profileId, version: choice.selection.version, intensityId: choice.selection.intensityId }
+  };
+}
+async function readEditionSummary(projectRoot) {
+  const [choice, library] = await Promise.all([readEditionChoice(projectRoot), listedLibrary()]);
+  return editionSummary(choice, library.all);
+}
+async function folderExists(path) {
+  try {
+    const entries = await readdir8(path);
+    return Array.isArray(entries);
+  } catch {
+    return false;
+  }
+}
+async function readSeenProjectViews() {
+  const seen = await readSeenProjects();
+  return Promise.all(seen.map(async (item) => ({
+    path: item.path,
+    name: item.path.split(/[\\/]/).filter(Boolean).at(-1) ?? item.path,
+    lastRunAt: item.lastRunAt,
+    exists: await folderExists(item.path),
+    choice: await readEditionSummary(item.path)
+  })));
+}
+function isSeenProject(path, projects) {
+  const normalized = path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  return projects.some((project) => project.path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase() === normalized);
+}
+function selectionLabel(entry, selection) {
+  return entry.intensities.find((intensity) => intensity.id === selection.intensityId)?.editionName ?? `${entry.profileId} ${entry.version} \xB7 ${selection.intensityId}`;
+}
+async function planEditionChange(input) {
+  const library = await listedLibrary();
+  if (input.scope === "clear") {
+    return { scope: "clear", selection: null, projectRoot: input.projectRoot, target: "reset this project to the machine's default Profile", needs: [] };
+  }
+  if (!input.selection) throw new Error("A Profile and intensity are required.");
+  const all = library.all;
+  const errors = validateProjectProfileSelection(input.selection, all);
+  if (errors.length > 0) throw new Error(errors.join(" "));
+  const entry = all.find((item) => item.profileId === input.selection.profileId && item.version === input.selection.version);
+  const v2 = entry.format === "notched.profile/2";
+  const hook = await hookEditions(input.scope === "every" ? notchedHome() : input.projectRoot);
+  const { profileId, version, intensityId } = input.selection;
+  const check = hook.state === "ok" ? hook.editions.find((item) => item.profileId === profileId && item.version === version && item.editionId === intensityId) : void 0;
+  if (check && !check.runs) throw new Error(cannotRunLine(hook, profileId, version, intensityId));
+  const needs = v2 ? [] : await editionNeeds(entry, intensityId, input.projectRoot);
+  if (hook.state !== "ok") needs.unshift(hook.message);
+  else if (!check) needs.unshift(cannotRunLine(hook, profileId, version, intensityId));
+  else needs.push(...check.notes ?? []);
+  return {
+    scope: input.scope,
+    selection: input.selection,
+    projectRoot: input.projectRoot,
+    target: input.scope === "every" ? `make ${selectionLabel(entry, input.selection)} the default for every project on this machine` : `use ${selectionLabel(entry, input.selection)} only in ${input.projectRoot}`,
+    needs
+  };
+}
+
+// src/liveRuns.ts
+import { lstat as lstat3, readFile as readFile30, readdir as readdir9, realpath as realpath4 } from "node:fs/promises";
+import { join as join31, resolve as resolve11, sep as sep3 } from "node:path";
+var MAX_JSON_BYTES = 1048576;
+var MAX_LOG_BYTES = 20971520;
+var MAX_SESSIONS = 100;
+var MAX_RUNS = 2e3;
+var SHA2564 = /^sha256:[0-9a-f]{64}$/;
+var ISO_UTC3 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+var END_REASONS = /* @__PURE__ */ new Set(["stopped", "session-ended", "superseded", "gate-failed"]);
+var EVENT_NAMES = new Set(HOOK_EVENTS);
+var TEST_LIKE = /\b(test|tests|typecheck|tsc|lint|vitest|jest|mocha|playwright)\b/i;
+async function findProjectRoot(startDir) {
+  const override = process.env["NOTCHED_PROJECT_ROOT"];
+  if (override && override.trim().length > 0) return resolve11(override);
+  let directory = resolve11(startDir);
+  for (let depth = 0; depth < 10; depth += 1) {
+    if (await exists(join31(directory, ".git")) || await exists(join31(directory, "pnpm-workspace.yaml"))) return directory;
+    const parent = resolve11(directory, "..");
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return process.cwd();
+}
+async function exists(path) {
+  try {
+    await lstat3(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function within2(base, target) {
+  return target === base || target.startsWith(`${base}${sep3}`);
+}
+async function realOrUndefined(path) {
+  try {
+    return await realpath4(path);
+  } catch {
+    return void 0;
+  }
+}
+function isIso2(value) {
+  return typeof value === "string" && ISO_UTC3.test(value) && Number.isFinite(Date.parse(value));
+}
+function isNonEmpty(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function optionalNonEmpty(value) {
+  return value === void 0 || isNonEmpty(value);
+}
+function optionalString(value) {
+  return value === void 0 || typeof value === "string";
+}
+function optionalBoolean(value) {
+  return value === void 0 || typeof value === "boolean";
+}
+function parseSession(value) {
+  if (!isRecord(value) || value.schema !== SESSION_SCHEMA) return void 0;
+  if (!isNonEmpty(value.sessionId) || !isNonEmpty(value.flowId)) return void 0;
+  if (!Array.isArray(value.runIds) || !value.runIds.every(isNonEmpty)) return void 0;
+  if (!optionalNonEmpty(value.activeRunId)) return void 0;
+  return value;
+}
+function parseRun(value) {
+  if (!isRecord(value) || value.schema !== RUN_SCHEMA) return void 0;
+  if (!isNonEmpty(value.runId) || !isNonEmpty(value.flowId) || !isNonEmpty(value.sessionId)) return void 0;
+  if (value.status !== "active" && value.status !== "ended") return void 0;
+  if (!isIso2(value.startedAt)) return void 0;
+  const prompt = value.prompt;
+  if (!isRecord(prompt) || !SHA2564.test(String(prompt.sha256)) || !Number.isInteger(prompt.length) || prompt.length < 0) {
+    return void 0;
+  }
+  if (value.status === "ended") {
+    if (!isIso2(value.endedAt) || !isNonEmpty(value.endReason) || !END_REASONS.has(value.endReason)) return void 0;
+  } else if (value.endedAt !== void 0 || value.endReason !== void 0) {
+    return void 0;
+  }
+  return value;
+}
+function parseEvent(value) {
+  if (!isRecord(value) || value.schema !== EVENT_SCHEMA) return void 0;
+  if (!isNonEmpty(value.sessionId) || !isIso2(value.receivedAt)) return void 0;
+  if (typeof value.event !== "string" || !EVENT_NAMES.has(value.event)) return void 0;
+  if (value.decision !== "observed" && value.decision !== "denied") return void 0;
+  if (value.decision === "denied" && !isNonEmpty(value.reason)) return void 0;
+  if (!optionalNonEmpty(value.runId)) return void 0;
+  if (!optionalString(value.tool) || !optionalString(value.path) || !optionalString(value.command)) return void 0;
+  if (!optionalString(value.reason)) return void 0;
+  if (!optionalBoolean(value.commandTruncated) || !optionalBoolean(value.stopHookActive)) return void 0;
+  if (value.inputSha256 !== void 0 && !SHA2564.test(String(value.inputSha256))) return void 0;
+  if (value.promptSha256 !== void 0 && !SHA2564.test(String(value.promptSha256))) return void 0;
+  if (value.promptLength !== void 0 && (!Number.isInteger(value.promptLength) || value.promptLength < 0)) return void 0;
+  if (value.supervisor !== void 0) {
+    const supervisor = value.supervisor;
+    if (!isRecord(supervisor)) return void 0;
+    if (supervisor["action"] !== "nudge" && supervisor["action"] !== "block") return void 0;
+    if (typeof supervisor["rule"] !== "string" || supervisor["rule"].trim().length === 0 || supervisor["rule"].length > 200) return void 0;
+  }
+  return value;
+}
+function toEventView(record6, index) {
+  return {
+    index,
+    receivedAt: record6.receivedAt,
+    event: record6.event,
+    ...record6.runId ? { runId: record6.runId } : {},
+    ...record6.tool ? { tool: record6.tool } : {},
+    ...record6.path ? { path: record6.path } : {},
+    ...record6.command ? { command: record6.command, ...record6.commandTruncated ? { commandTruncated: true } : {} } : {},
+    decision: record6.decision,
+    ...record6.reason ? { reason: record6.reason } : {},
+    ...record6.promptSha256 ? { promptSha256: record6.promptSha256 } : {},
+    ...record6.promptLength !== void 0 ? { promptLength: record6.promptLength } : {},
+    ...record6.stopHookActive !== void 0 ? { stopHookActive: record6.stopHookActive } : {},
+    ...record6.inputSha256 ? { inputSha256: record6.inputSha256 } : {},
+    ...typeof record6.toolUseId === "string" && record6.toolUseId.length <= 200 ? { toolUseId: record6.toolUseId } : {},
+    ...record6.supervisor ? { supervisor: { action: record6.supervisor.action, rule: record6.supervisor.rule, ...record6.supervisor.held ? { held: true } : {} } } : {}
+  };
+}
+function countTestLike(events) {
+  return events.filter((event) => event.tool === "Bash" && event.command !== void 0 && TEST_LIKE.test(event.command)).length;
+}
+function toRunView(run4, events) {
+  const end = run4.endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
+  const durationMs = Math.max(0, Date.parse(end) - Date.parse(run4.startedAt));
+  return {
+    runId: run4.runId,
+    flowId: run4.flowId,
+    sessionId: run4.sessionId,
+    status: run4.status,
+    startedAt: run4.startedAt,
+    ...run4.endedAt ? { endedAt: run4.endedAt } : {},
+    ...run4.endReason ? { endReason: run4.endReason } : {},
+    durationMs,
+    prompt: { sha256: run4.prompt.sha256, length: run4.prompt.length, shortHash: `${run4.prompt.sha256.slice(0, 19)}\u2026` },
+    counts: {
+      toolCalls: events.filter((event) => event.tool !== void 0).length,
+      denials: events.filter((event) => event.decision === "denied").length,
+      testLikeCommands: countTestLike(events)
+    },
+    events
+  };
+}
+async function loadLiveRuns(startDir) {
+  const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const notes = [
+    "Prompt text is never stored. Each run records only a shortened SHA-256 and the prompt length.",
+    "Test-like command counts are a simple text match on recorded Bash commands; they are not evidence that a check passed.",
+    "These events were recorded by Notched's Claude Code hooks. They are real run data, not the simulated sample runs.",
+    "Everything here is read-only. The Desktop never writes, moves, or deletes run data."
+  ];
+  const root = await findProjectRoot(startDir);
+  const rootReal = await realOrUndefined(root);
+  const statePath2 = join31(root, ".notched", "claude-code");
+  const stateReal = await realOrUndefined(statePath2);
+  if (!rootReal || !stateReal || !within2(rootReal, stateReal)) {
+    return {
+      available: false,
+      reason: `No readable Claude Code state under ${join31(".notched", "claude-code")} for this project. The hooks may not be installed, or no session has run yet.`,
+      generatedAt,
+      stateLocation: join31(".notched", "claude-code"),
+      totals: { sessions: 0, runs: 0, activeRuns: 0, events: 0, deniedEvents: 0, eventsOutsideRuns: 0, testLikeCommands: 0 },
+      sessions: [],
+      unlistedRuns: [],
+      outsideEvents: [],
+      skipped: { files: 0, lines: 0, partialLines: 0 },
+      notes
+    };
+  }
+  const skipped = { files: 0, lines: 0, partialLines: 0 };
+  const sessions = /* @__PURE__ */ new Map();
+  const runs = /* @__PURE__ */ new Map();
+  const eventsByRun = /* @__PURE__ */ new Map();
+  const outsideEvents = [];
+  const allEvents = [];
+  const sessionDir = join31(stateReal, "sessions");
+  for (const entry of await safeDirectory(sessionDir, MAX_SESSIONS, skipped)) {
+    if (!entry.endsWith(".json")) continue;
+    const value = await readJsonFile(join31(sessionDir, entry), stateReal, skipped);
+    if (value === void 0) continue;
+    const session = parseSession(value);
+    if (!session || session.sessionId !== entry.slice(0, -".json".length)) {
+      skipped.files += 1;
+      continue;
+    }
+    sessions.set(session.sessionId, session);
+  }
+  const runDir = join31(stateReal, "runs");
+  for (const entry of await safeDirectory(runDir, MAX_RUNS, skipped)) {
+    if (!entry.endsWith(".json")) continue;
+    const value = await readJsonFile(join31(runDir, entry), stateReal, skipped);
+    if (value === void 0) continue;
+    const run4 = parseRun(value);
+    if (!run4 || run4.runId !== entry.slice(0, -".json".length)) {
+      skipped.files += 1;
+      continue;
+    }
+    runs.set(run4.runId, run4);
+  }
+  for (const entry of await safeDirectory(stateReal, MAX_SESSIONS * 4, skipped)) {
+    if (!entry.endsWith(".jsonl")) continue;
+    const filePath = join31(stateReal, entry);
+    const fileReal = await realOrUndefined(filePath);
+    if (!fileReal || !within2(stateReal, fileReal)) {
+      skipped.files += 1;
+      continue;
+    }
+    const info = await lstat3(filePath).catch(() => void 0);
+    if (!info || !info.isFile()) {
+      skipped.files += 1;
+      continue;
+    }
+    if (info.size > MAX_LOG_BYTES) {
+      skipped.files += 1;
+      continue;
+    }
+    let text4;
+    try {
+      text4 = await readFile30(filePath, "utf8");
+    } catch {
+      skipped.files += 1;
+      continue;
+    }
+    const segments = text4.split("\n");
+    const endsWithNewline = text4.endsWith("\n");
+    for (let index = 0; index < segments.length; index += 1) {
+      const line = segments[index];
+      if (line.trim().length === 0) continue;
+      const isFinalSegment = index === segments.length - 1 && !endsWithNewline;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        if (isFinalSegment) skipped.partialLines += 1;
+        else skipped.lines += 1;
+        continue;
+      }
+      const record6 = parseEvent(parsed);
+      if (!record6) {
+        skipped.lines += 1;
+        continue;
+      }
+      allEvents.push({ sessionId: record6.sessionId, event: toEventView(record6, index) });
+    }
+  }
+  for (const { sessionId, event } of allEvents) {
+    const runId = event.runId;
+    if (runId && runs.has(runId) && runs.get(runId).sessionId === sessionId) {
+      const list = eventsByRun.get(runId) ?? [];
+      list.push(event);
+      eventsByRun.set(runId, list);
+    } else {
+      outsideEvents.push({ sessionId, runId: runId ?? null, event });
+    }
+  }
+  const sessionViews = [];
+  const listedRunIds = /* @__PURE__ */ new Set();
+  for (const session of sessions.values()) {
+    const sessionRuns = [];
+    for (const runId of session.runIds) {
+      const run4 = runs.get(runId);
+      if (run4 && run4.sessionId === session.sessionId) {
+        sessionRuns.push(run4);
+        listedRunIds.add(run4.runId);
+      }
+    }
+    for (const run4 of runs.values()) {
+      if (run4.sessionId === session.sessionId && !listedRunIds.has(run4.runId)) {
+        sessionRuns.push(run4);
+        listedRunIds.add(run4.runId);
+      }
+    }
+    sessionRuns.sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt));
+    const runViews = sessionRuns.map((run4) => toRunView(run4, eventsByRun.get(run4.runId) ?? []));
+    const outsideForSession = outsideEvents.filter((event) => event.sessionId === session.sessionId).length;
+    const starts = runViews.map((run4) => Date.parse(run4.startedAt));
+    const ends = runViews.map((run4) => Date.parse(run4.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()));
+    sessionViews.push({
+      sessionId: session.sessionId,
+      flowId: session.flowId,
+      status: runViews.some((run4) => run4.status === "active") ? "active" : "ended",
+      activeRunId: session.activeRunId ?? null,
+      ...starts.length > 0 ? { startedAt: new Date(Math.min(...starts)).toISOString() } : {},
+      ...ends.length > 0 ? { endedAt: new Date(Math.max(...ends)).toISOString() } : {},
+      durationMs: starts.length > 0 ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null,
+      runs: runViews,
+      outsideEventCount: outsideForSession
+    });
+  }
+  sessionViews.sort((left, right) => Date.parse(right.endedAt ?? right.startedAt ?? generatedAt) - Date.parse(left.endedAt ?? left.startedAt ?? generatedAt));
+  const unlistedRuns = [...runs.values()].filter((run4) => !listedRunIds.has(run4.runId)).sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt)).map((run4) => toRunView(run4, eventsByRun.get(run4.runId) ?? []));
+  const runViewsAll = [...sessionViews.flatMap((session) => session.runs), ...unlistedRuns];
+  const eventCount = allEvents.length;
+  const deniedEvents = runViewsAll.reduce((total, run4) => total + run4.counts.denials, 0) + outsideEvents.filter((entry) => entry.event.decision === "denied").length;
+  const testLikeCommands = runViewsAll.reduce((total, run4) => total + run4.counts.testLikeCommands, 0);
+  return {
+    available: true,
+    generatedAt,
+    stateLocation: join31(".notched", "claude-code"),
+    totals: {
+      sessions: sessionViews.length,
+      runs: runViewsAll.length,
+      activeRuns: runViewsAll.filter((run4) => run4.status === "active").length,
+      events: eventCount,
+      deniedEvents,
+      eventsOutsideRuns: outsideEvents.length,
+      testLikeCommands
+    },
+    sessions: sessionViews,
+    unlistedRuns,
+    outsideEvents: outsideEvents.sort((left, right) => Date.parse(left.event.receivedAt) - Date.parse(right.event.receivedAt)),
+    skipped,
+    notes
+  };
+}
+async function safeDirectory(path, limit, skipped) {
+  const entries = await readdir9(path, { withFileTypes: true }).catch(() => []);
+  const names = [];
+  for (const entry of entries) {
+    if (names.length >= limit) {
+      skipped.files += 1;
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    names.push(entry.name);
+  }
+  return names.sort();
+}
+async function readJsonFile(path, stateReal, skipped) {
+  const fileReal = await realOrUndefined(path);
+  if (!fileReal || !within2(stateReal, fileReal)) {
+    skipped.files += 1;
+    return void 0;
+  }
+  const info = await lstat3(path).catch(() => void 0);
+  if (!info || !info.isFile() || info.size > MAX_JSON_BYTES) {
+    skipped.files += 1;
+    return void 0;
+  }
+  try {
+    return JSON.parse(await readFile30(path, "utf8"));
+  } catch {
+    skipped.files += 1;
+    return void 0;
+  }
+}
+
+// src/usage.ts
+import { readFile as readFile32, readdir as readdir11 } from "node:fs/promises";
 import { join as join33 } from "node:path";
-var PREVIEW_KIND = "connections";
+
+// src/profileModelCalls.ts
+import { readdir as readdir10, readFile as readFile31 } from "node:fs/promises";
+import { join as join32 } from "node:path";
+var SAFE = /^[A-Za-z0-9_.-]+$/;
+async function readProfileModelCalls(stateDir, runId) {
+  const result2 = { calls: [], cancelledLooks: 0, invalid: [] };
+  if (!SAFE.test(runId)) return result2;
+  const evaluators = join32(stateDir, "evaluators");
+  for (const name of (await readdir10(evaluators).catch(() => [])).filter((file) => file.startsWith(`${runId}.attempt-`) && file.endsWith(".json"))) {
+    try {
+      const value = JSON.parse(await readFile31(join32(evaluators, name), "utf8"));
+      const call2 = callFrom("evaluator", value);
+      if (call2) result2.calls.push(call2);
+    } catch {
+      result2.invalid.push(`evaluators/${name}`);
+    }
+  }
+  const looks = await readFile31(join32(stateDir, "supervisor-model", `${runId}.jsonl`), "utf8").catch(() => "");
+  for (const [index, line] of looks.split(/\r?\n/).entries()) {
+    if (!line.trim()) continue;
+    try {
+      const value = JSON.parse(line);
+      if (value.ok !== true) {
+        if (typeof value.reason === "string" && value.reason.includes("cancelled")) result2.cancelledLooks += 1;
+        continue;
+      }
+      const call2 = callFrom("look", value);
+      if (call2) result2.calls.push(call2);
+    } catch {
+      result2.invalid.push(`supervisor-model/${runId}.jsonl line ${index + 1}`);
+    }
+  }
+  return result2;
+}
+function callFrom(kind, value) {
+  const usage = value.usage;
+  if (!usage || !count2(usage.inputTokens) || !count2(usage.outputTokens)) return void 0;
+  const costUsd = typeof usage.costUsd === "number" && Number.isFinite(usage.costUsd) && usage.costUsd >= 0 ? usage.costUsd : void 0;
+  return {
+    kind,
+    block: typeof value.block === "string" ? value.block : "unknown",
+    providerId: typeof value.provider === "string" ? value.provider : "unknown",
+    answeredModelId: typeof value.model === "string" ? value.model : "unknown",
+    inputTokens: usage.inputTokens,
+    outputTokens: usage.outputTokens,
+    ...costUsd !== void 0 ? { costUsd } : {}
+  };
+}
+function count2(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// src/usage.ts
+function newBucket() {
+  return { calls: 0, triageCalls: 0, councilCalls: 0, reviewCalls: 0, inputTokens: 0, outputTokens: 0, reportedCost: 0, callsWithCost: 0, callsWithoutCost: 0, runIds: /* @__PURE__ */ new Set() };
+}
+function addCall(bucket, call2) {
+  bucket.calls += 1;
+  if (call2.role === "triage") bucket.triageCalls += 1;
+  else if (call2.role === "review") bucket.reviewCalls += 1;
+  else bucket.councilCalls += 1;
+  bucket.inputTokens += call2.inputTokens;
+  bucket.outputTokens += call2.outputTokens;
+  bucket.runIds.add(call2.runId);
+  if (call2.costUsd === void 0) bucket.callsWithoutCost += 1;
+  else {
+    bucket.callsWithCost += 1;
+    bucket.reportedCost += call2.costUsd;
+  }
+}
+function bucketRow(key2, provider, model, bucket) {
+  return {
+    key: key2,
+    provider,
+    model,
+    calls: bucket.calls,
+    triageCalls: bucket.triageCalls,
+    councilCalls: bucket.councilCalls,
+    reviewCalls: bucket.reviewCalls,
+    inputTokens: bucket.inputTokens,
+    outputTokens: bucket.outputTokens,
+    totalTokens: bucket.inputTokens + bucket.outputTokens,
+    reportedCostUsd: bucket.callsWithCost > 0 ? roundCost(bucket.reportedCost) : null,
+    callsWithReportedCost: bucket.callsWithCost,
+    callsWithoutReportedCost: bucket.callsWithoutCost,
+    runIds: [...bucket.runIds].sort()
+  };
+}
+function roundCost(value) {
+  return Math.round(value * 1e12) / 1e12;
+}
+function isRecord14(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+function isoOrNull(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
+}
+function billingOf(call2) {
+  if (!isRecord14(call2)) return { kind: "unknown", planShare: null, label: "unrecognized" };
+  const billing = call2["billing"];
+  if (billing === void 0 || billing === "own-key") return { kind: "user-paid", planShare: null, label: typeof billing === "string" ? billing : "own-key (predates hosted)" };
+  if (billing === "hosted") return { kind: "hosted", planShare: null, label: "hosted" };
+  if (typeof billing === "string") return { kind: "unknown", planShare: null, label: billing };
+  if (isRecord14(billing)) {
+    const path = billing["path"] ?? billing["kind"];
+    const planShare = isNumber(billing["planShare"]) ? billing["planShare"] : null;
+    if (path === "hosted") return { kind: "hosted", planShare, label: "hosted" };
+    if (path === "own-key") return { kind: "user-paid", planShare: null, label: String(path) };
+  }
+  return { kind: "unknown", planShare: null, label: "unrecognized billing" };
+}
+function windowFor(period, now) {
+  if (period === "all") return { start: null, label: "All recorded runs" };
+  if (period === "7d") return { start: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1e3), label: "Last 7 days" };
+  const start = new Date(now.getTime());
+  start.setHours(0, 0, 0, 0);
+  return { start, label: "Today (local time)" };
+}
+var DETAIL_READS_AT_ONCE = 16;
+async function readDetails(projectRoot, runs) {
+  const results = new Array(runs.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < runs.length) {
+      const index = next++;
+      try {
+        results[index] = { detail: await readRunDetail(projectRoot, runs[index].runId) };
+      } catch (error) {
+        results[index] = { error };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(DETAIL_READS_AT_ONCE, runs.length) }, worker));
+  return results;
+}
+async function listRuns(stateDir) {
+  const invalid2 = [];
+  let files;
+  try {
+    files = (await readdir11(join33(stateDir, "runs"))).filter((file) => file.endsWith(".json")).sort();
+  } catch {
+    return { runs: [], invalid: invalid2 };
+  }
+  const runs = [];
+  for (const file of files) {
+    const text4 = await readFile32(join33(stateDir, "runs", file), "utf8").catch(() => void 0);
+    if (text4 === void 0) {
+      invalid2.push({ file, error: "the run file could not be read" });
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text4);
+    } catch {
+      invalid2.push({ file, error: "the run file is not valid JSON" });
+      continue;
+    }
+    const expectedId = file.slice(0, -".json".length);
+    if (!isRecord14(parsed) || parsed["schema"] !== RUN_SCHEMA || parsed["runId"] !== expectedId) {
+      invalid2.push({ file, error: "the run file is not a valid run record" });
+      continue;
+    }
+    const startedAt = isoOrNull(parsed["startedAt"]);
+    if (!startedAt) {
+      invalid2.push({ file, error: "the run record has no valid startedAt" });
+      continue;
+    }
+    runs.push({ runId: expectedId, startedAt, file });
+  }
+  return { runs, invalid: invalid2 };
+}
+async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Date()) {
+  const generatedAt = now.toISOString();
+  const windowInfo = windowFor(period, now);
+  const windowStart = windowInfo.start ? windowInfo.start.toISOString() : null;
+  const notes = [
+    "Tokens and costs are provider-reported. For a call paid with the user's own key, the cost is the user's own provider bill.",
+    "A hosted call is Notched's cost, so no provider cost or exact token count is shown for it; hosted usage is a share of the plan allowance. Money and plan share are never added into one total.",
+    'Unreported costs are counted and shown as "not reported"; they are never treated as $0 or added to a total.',
+    `Requirement results are the builder's own reports, labelled "reported by the agent". Waivers (OUT_OF_SCOPE) are the agent's unverified claims, never a pass.`,
+    "Check results come from receipts written by Notched's Stop gate: Notched ran those checks itself. PASS means the configured checks passed when Notched ran them, not that the task was done.",
+    "Supervisor's model calls (its final review, a Profile's evaluators at the stop, and looks when a rule flagged the run) are recorded without a billing field; they are counted as calls paid on your own key, with tokens and cost when reported. A look cancelled at its time limit has no recorded usage, but the provider may still have charged for it; such runs count as having an incomplete cost.",
+    "The Was Notched right? counts come only from answers you gave on this machine. They are stored locally and never sent anywhere; no rate is shown until at least one intervention is answered.",
+    "Notched has not measured whether planned requirements or the agent's reports were correct."
+  ];
+  let stateDir;
+  try {
+    stateDir = await resolveStateDir(projectRoot);
+  } catch (error) {
+    return {
+      available: false,
+      reason: `No readable Claude Code state for this project: ${error instanceof Error ? error.message : String(error)}`,
+      generatedAt,
+      period,
+      periodLabel: windowInfo.label,
+      windowStart,
+      windowEnd: generatedAt,
+      stateLocation: join33(".notched", "claude-code"),
+      totals: { runs: 0, runsInPeriod: 0, firstRunAt: null, lastRunAt: null },
+      money: emptyMoney(),
+      planning: { byStatus: [], triage: [], triageSkippedCouncil: 0, triageRuns: 0, triageShare: 0, runsWithoutTriage: 0, skipReasons: [] },
+      gate: { byVerdict: [], blocks: { total: 0, runsWithBlocks: 0, maxBlocks: 0, histogram: [] }, gateFailed: { runs: 0, runIds: [] }, failingChecks: [], receiptsWithoutVerification: 0, invalidReceipts: [] },
+      requirements: { plannedTotal: 0, runsWithRequirements: 0, reported: { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 }, notReported: 0, waivers: { total: 0, runs: 0, runIds: [] }, passWithWaivers: { runs: 0, runIds: [] }, perRun: [] },
+      timeline: [],
+      reviews: { attempts: 0, runs: 0, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, callsWithReportedCost: 0, callsWithoutReportedCost: 0, reportedCostUsd: null, runIds: [] },
+      feedback: { answered: 0, wrong: 0, byKind: [] },
+      invalid: { runs: [], council: [], reports: [], feedback: [] },
+      notes
+    };
+  }
+  const listing = await listRuns(stateDir);
+  const allRuns = listing.runs;
+  const inPeriod = allRuns.filter((run4) => windowInfo.start === null || Date.parse(run4.startedAt) >= windowInfo.start.getTime());
+  const inPeriodIds = new Set(inPeriod.map((run4) => run4.runId));
+  const providerBuckets = /* @__PURE__ */ new Map();
+  const modelBuckets = /* @__PURE__ */ new Map();
+  const userPaid = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCost: 0, callsWithCost: 0, callsWithoutCost: 0 };
+  const hosted = { calls: 0, withPlanShare: 0, withoutPlanShare: 0, planShares: [], callList: [] };
+  const unknownBilling = { calls: 0, callList: [] };
+  const runsWithIncompleteCost = /* @__PURE__ */ new Set();
+  const statusBuckets = /* @__PURE__ */ new Map();
+  const triageBuckets = /* @__PURE__ */ new Map();
+  const skipReasons = /* @__PURE__ */ new Map();
+  const verdictBuckets = /* @__PURE__ */ new Map();
+  const blockHistogram = /* @__PURE__ */ new Map();
+  const gateFailed = /* @__PURE__ */ new Set();
+  const failingChecks = /* @__PURE__ */ new Map();
+  let receiptsWithoutVerification = 0;
+  const invalidReceipts = [];
+  let plannedTotal = 0;
+  let runsWithRequirements = 0;
+  const reported = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
+  let notReported = 0;
+  const waiverRuns = /* @__PURE__ */ new Set();
+  const passWithWaivers = /* @__PURE__ */ new Set();
+  let waiverTotal = 0;
+  const invalidCouncil = [];
+  const invalidReports = [];
+  const perRunRequirements = [];
+  const triageRunCount = { ran: 0 };
+  const runTimes = new Map(inPeriod.map((run4) => [run4.runId, run4.startedAt]));
+  const timelineBuckets = /* @__PURE__ */ new Map();
+  const reviewUsage = { attempts: 0, runs: 0, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, callsWithReportedCost: 0, callsWithoutReportedCost: 0, reportedCostUsd: null, runIds: [] };
+  const reviewRunIds = /* @__PURE__ */ new Set();
+  let reviewReportedCost = 0;
+  const allFeedback = await readFeedback(projectRoot);
+  const feedback = feedbackSummary(allFeedback.answers, windowInfo.start ? windowInfo.start.getTime() : null);
+  function timelineFor(runId, call2) {
+    const startedAt = runTimes.get(runId);
+    if (!startedAt) return;
+    const key2 = period === "today" ? startedAt.slice(0, 13) : startedAt.slice(0, 10);
+    const label = period === "today" ? `${key2.slice(11, 13)}:00` : key2;
+    const bucket = timelineBuckets.get(key2) ?? { key: key2, label, calls: 0, tokens: 0, reportedCostUsd: 0, unreportedCalls: 0, hostedCalls: 0, unknownBillingCalls: 0, runIds: [] };
+    if (call2.hosted) bucket.hostedCalls += 1;
+    else if (call2.unknown) bucket.unknownBillingCalls += 1;
+    else {
+      bucket.calls += 1;
+      bucket.tokens += call2.tokens;
+      if (call2.costUsd === void 0) bucket.unreportedCalls += 1;
+      else bucket.reportedCostUsd = (bucket.reportedCostUsd ?? 0) + call2.costUsd;
+    }
+    if (!bucket.runIds.includes(runId)) bucket.runIds.push(runId);
+    timelineBuckets.set(key2, bucket);
+  }
+  const receiptFiles = await readdir11(join33(stateDir, "receipts")).catch(() => []);
+  const receiptsByRun = /* @__PURE__ */ new Map();
+  for (const file of receiptFiles) {
+    if (!file.endsWith(".receipt.json")) continue;
+    const runId = file.split(".attempt-")[0] ?? "";
+    if (!runId) continue;
+    const list = receiptsByRun.get(runId) ?? [];
+    list.push(file);
+    receiptsByRun.set(runId, list);
+  }
+  const inPeriodDetails = await readDetails(projectRoot, inPeriod);
+  for (const [index, run4] of inPeriod.entries()) {
+    const read = inPeriodDetails[index];
+    if ("error" in read) {
+      const error = read.error;
+      listing.invalid.push({ file: run4.file, error: `the run detail could not be read: ${error instanceof Error ? error.message : String(error)}` });
+      continue;
+    }
+    const detail = read.detail;
+    const councilStatus = detail.council.state === "ok" ? detail.council.record.status : detail.council.state === "missing" ? "none" : detail.council.state;
+    const statusSet = statusBuckets.get(councilStatus) ?? /* @__PURE__ */ new Set();
+    statusSet.add(run4.runId);
+    statusBuckets.set(councilStatus, statusSet);
+    if (detail.council.state === "invalid") invalidCouncil.push({ runId: run4.runId, errors: detail.council.errors });
+    if (detail.council.state === "ok") {
+      const record6 = detail.council.record;
+      addCouncilCalls(record6, run4.runId);
+      addTriage(record6, run4.runId);
+      if (record6.status === "SKIPPED" || record6.status === "UNKNOWN") {
+        const reasons = record6.reasons.length > 0 ? record6.reasons : ["No reason was recorded."];
+        for (const reason of reasons) {
+          const set = skipReasons.get(reason) ?? /* @__PURE__ */ new Set();
+          set.add(run4.runId);
+          skipReasons.set(reason, set);
+        }
+      }
+    }
+    const verdict = detail.gate?.lastVerdict ?? "none";
+    const verdictSet = verdictBuckets.get(verdict) ?? /* @__PURE__ */ new Set();
+    verdictSet.add(run4.runId);
+    verdictBuckets.set(verdict, verdictSet);
+    if (detail.gate) {
+      const bucket = blockHistogram.get(detail.gate.blocks) ?? /* @__PURE__ */ new Set();
+      bucket.add(run4.runId);
+      blockHistogram.set(detail.gate.blocks, bucket);
+      if (detail.gate.lastVerdict === "PASS" && detail.reportRows.some((row) => row.status === "OUT_OF_SCOPE")) passWithWaivers.add(run4.runId);
+    }
+    if (detail.endReason === "gate-failed") gateFailed.add(run4.runId);
+    for (const attempt of detail.finalReview.attempts) addReviewCalls(attempt, run4.runId);
+    const profileCalls = await readProfileModelCalls(stateDir, run4.runId);
+    for (const call2 of profileCalls.calls) addSupervisorCall(call2, run4.runId);
+    if (profileCalls.cancelledLooks > 0) runsWithIncompleteCost.add(run4.runId);
+    plannedTotal += detail.requirements.length;
+    if (detail.requirements.length > 0) runsWithRequirements += 1;
+    const runResults = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
+    let runWaivers = 0;
+    for (const row of detail.reportRows) {
+      runResults[row.status] += 1;
+      if (row.reportedByAgent) reported[row.status] += 1;
+      else notReported += 1;
+      if (row.status === "OUT_OF_SCOPE") {
+        runWaivers += 1;
+        waiverTotal += 1;
+        waiverRuns.add(run4.runId);
+      }
+    }
+    if (detail.report.state === "invalid") invalidReports.push({ runId: run4.runId, errors: detail.report.errors });
+    perRunRequirements.push({
+      runId: run4.runId,
+      planned: detail.requirements.length,
+      reportState: detail.report.state,
+      results: runResults,
+      waivers: runWaivers,
+      gateVerdict: detail.gate?.lastVerdict ?? null,
+      passWithWaivers: detail.gate?.lastVerdict === "PASS" && runWaivers > 0
+    });
+  }
+  for (const [runId, files] of receiptsByRun) {
+    if (!inPeriodIds.has(runId)) continue;
+    for (const file of files) {
+      let content;
+      try {
+        const resolved = await resolveReceiptFile(projectRoot, join33(".notched", "claude-code", "receipts", file));
+        if (!resolved.exists) {
+          invalidReceipts.push({ runId, file, reason: "the receipt file is missing" });
+          continue;
+        }
+        content = await readFile32(resolved.absolute, "utf8");
+      } catch (error) {
+        invalidReceipts.push({ runId, file, reason: error instanceof Error ? error.message : String(error) });
+        continue;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(content);
+      } catch {
+        invalidReceipts.push({ runId, file, reason: "the receipt is not valid JSON" });
+        continue;
+      }
+      const receipt = isRecord14(parsed) && isRecord14(parsed["receipt"]) ? parsed["receipt"] : void 0;
+      const verification = isRecord14(receipt) ? receipt["verification"] : void 0;
+      if (!Array.isArray(verification)) {
+        receiptsWithoutVerification += 1;
+        continue;
+      }
+      for (const entry of verification) {
+        if (!isRecord14(entry) || typeof entry["id"] !== "string" || entry["status"] !== "FAIL") continue;
+        const current = failingChecks.get(entry["id"]) ?? { failures: 0, runIds: /* @__PURE__ */ new Set() };
+        current.failures += 1;
+        current.runIds.add(runId);
+        failingChecks.set(entry["id"], current);
+      }
+    }
+  }
+  const byProvider = [...providerBuckets.entries()].map(([provider, bucket]) => bucketRow(provider, provider, null, bucket)).sort((left, right) => right.calls - left.calls || left.provider.localeCompare(right.provider));
+  const byModel = [...modelBuckets.entries()].map(([key2, bucket]) => {
+    const [provider = "", model = ""] = key2.split("::");
+    return bucketRow(key2, provider, model || null, bucket);
+  }).sort((left, right) => right.calls - left.calls || left.key.localeCompare(right.key));
+  const runsInPeriodCount = inPeriod.length;
+  return {
+    available: true,
+    generatedAt,
+    period,
+    periodLabel: windowInfo.label,
+    windowStart,
+    windowEnd: generatedAt,
+    stateLocation: join33(".notched", "claude-code"),
+    totals: {
+      runs: allRuns.length,
+      runsInPeriod: runsInPeriodCount,
+      firstRunAt: allRuns.length > 0 ? allRuns[0].startedAt : null,
+      lastRunAt: allRuns.length > 0 ? allRuns[allRuns.length - 1].startedAt : null
+    },
+    money: {
+      userPaid: {
+        calls: userPaid.calls,
+        inputTokens: userPaid.inputTokens,
+        outputTokens: userPaid.outputTokens,
+        totalTokens: userPaid.totalTokens,
+        reportedCostUsd: userPaid.callsWithCost > 0 ? roundCost(userPaid.reportedCost) : null,
+        callsWithReportedCost: userPaid.callsWithCost,
+        callsWithoutReportedCost: userPaid.callsWithoutCost
+      },
+      hosted,
+      unknownBilling,
+      runsWithIncompleteCost: runsWithIncompleteCost.size,
+      shareOfRunsWithIncompleteCost: runsInPeriodCount > 0 ? runsWithIncompleteCost.size / runsInPeriodCount : 0,
+      byProvider,
+      byModel
+    },
+    planning: {
+      byStatus: [...statusBuckets.entries()].map(([status2, set]) => ({ status: status2, runs: set.size, runIds: [...set].sort() })).sort((left, right) => right.runs - left.runs || left.status.localeCompare(right.status)),
+      triage: [...triageBuckets.entries()].map(([status2, value]) => ({
+        status: status2,
+        runs: value.runIds.size,
+        probabilities: value.probabilities,
+        thresholds: value.thresholds,
+        providers: [...value.providers],
+        models: [...value.models],
+        totalTokens: value.tokens,
+        costReportedRuns: value.costReported,
+        costNotReportedRuns: value.costNotReported,
+        runIds: [...value.runIds].sort()
+      })).sort((left, right) => right.runs - left.runs || left.status.localeCompare(right.status)),
+      triageSkippedCouncil: triageBuckets.get("NO_CHANGE_REQUESTED")?.runIds.size ?? 0,
+      triageRuns: triageRunCount.ran,
+      triageShare: runsInPeriodCount > 0 ? triageRunCount.ran / runsInPeriodCount : 0,
+      runsWithoutTriage: Math.max(0, runsInPeriodCount - triageRunCount.ran),
+      skipReasons: [...skipReasons.entries()].map(([reason, set]) => ({ reason, count: set.size, runIds: [...set].sort() })).sort((left, right) => right.count - left.count || left.reason.localeCompare(right.reason))
+    },
+    gate: {
+      byVerdict: [...verdictBuckets.entries()].map(([verdict, set]) => ({ verdict, runs: set.size, runIds: [...set].sort() })).sort((left, right) => right.runs - left.runs || left.verdict.localeCompare(right.verdict)),
+      blocks: {
+        total: [...blockHistogram.entries()].reduce((total, [blocks, set]) => total + blocks * set.size, 0),
+        runsWithBlocks: [...blockHistogram.entries()].filter(([blocks]) => blocks > 0).reduce((total, [, set]) => total + set.size, 0),
+        maxBlocks: blockHistogram.size > 0 ? Math.max(...blockHistogram.keys()) : 0,
+        histogram: [...blockHistogram.entries()].map(([blocks, set]) => ({ blocks, runs: set.size })).sort((left, right) => left.blocks - right.blocks)
+      },
+      gateFailed: { runs: gateFailed.size, runIds: [...gateFailed].sort() },
+      failingChecks: [...failingChecks.entries()].map(([checkId, value]) => ({ checkId, failures: value.failures, runs: value.runIds.size, runIds: [...value.runIds].sort() })).sort((left, right) => right.failures - left.failures || left.checkId.localeCompare(right.checkId)),
+      receiptsWithoutVerification,
+      invalidReceipts
+    },
+    requirements: {
+      plannedTotal,
+      runsWithRequirements,
+      reported,
+      notReported,
+      waivers: { total: waiverTotal, runs: waiverRuns.size, runIds: [...waiverRuns].sort() },
+      passWithWaivers: { runs: passWithWaivers.size, runIds: [...passWithWaivers].sort() },
+      perRun: perRunRequirements.sort((left, right) => left.runId.localeCompare(right.runId))
+    },
+    timeline: [...timelineBuckets.values()].sort((left, right) => left.key.localeCompare(right.key)).map((bucket) => ({ ...bucket, reportedCostUsd: bucket.calls > bucket.unreportedCalls ? roundCost(bucket.reportedCostUsd ?? 0) : null })),
+    reviews: { ...reviewUsage, runIds: [...reviewRunIds].sort() },
+    feedback,
+    invalid: { runs: listing.invalid, council: invalidCouncil, reports: invalidReports, feedback: allFeedback.invalid },
+    notes
+  };
+  function addReviewCalls(attempt, runId) {
+    reviewUsage.attempts += 1;
+    reviewRunIds.add(runId);
+    for (const call2 of attempt.calls) addSupervisorCall(call2, runId);
+  }
+  function addSupervisorCall(call2, runId) {
+    {
+      const costUsd = call2.costUsd ?? void 0;
+      const inputTokens = call2.inputTokens;
+      const outputTokens = call2.outputTokens;
+      reviewUsage.calls += 1;
+      reviewUsage.inputTokens += inputTokens;
+      reviewUsage.outputTokens += outputTokens;
+      reviewUsage.totalTokens += inputTokens + outputTokens;
+      userPaid.calls += 1;
+      userPaid.inputTokens += inputTokens;
+      userPaid.outputTokens += outputTokens;
+      userPaid.totalTokens += inputTokens + outputTokens;
+      if (costUsd === void 0) {
+        reviewUsage.callsWithoutReportedCost += 1;
+        userPaid.callsWithoutCost += 1;
+        runsWithIncompleteCost.add(runId);
+      } else {
+        reviewUsage.callsWithReportedCost += 1;
+        reviewReportedCost += costUsd;
+        userPaid.callsWithCost += 1;
+        userPaid.reportedCost += costUsd;
+      }
+      timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
+      const providerId = call2.providerId;
+      const modelId = call2.answeredModelId;
+      addBucket(providerBuckets, providerId);
+      addBucket(modelBuckets, `${providerId}::${modelId}`);
+      addCall(providerBuckets.get(providerId), { role: "review", inputTokens, outputTokens, costUsd, runId });
+      addCall(modelBuckets.get(`${providerId}::${modelId}`), { role: "review", inputTokens, outputTokens, costUsd, runId });
+    }
+    reviewUsage.reportedCostUsd = reviewUsage.callsWithReportedCost > 0 ? roundCost(reviewReportedCost) : null;
+  }
+  function addCouncilCalls(record6, runId) {
+    for (const call2 of record6.calls) {
+      const billing = billingOf(call2);
+      const providerId = typeof call2.providerId === "string" ? call2.providerId : "unknown";
+      const modelId = typeof call2.answeredModelId === "string" && call2.answeredModelId.length > 0 ? call2.answeredModelId : String(call2.configuredModelId ?? "unknown");
+      if (billing.kind === "hosted") {
+        hosted.calls += 1;
+        if (billing.planShare !== null) {
+          hosted.withPlanShare += 1;
+          hosted.planShares.push(billing.planShare);
+        } else hosted.withoutPlanShare += 1;
+        hosted.callList.push({ runId, memberId: String(call2.memberId), role: "council", providerId, modelId, planShare: billing.planShare });
+        timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: true, unknown: false });
+        continue;
+      }
+      if (billing.kind === "unknown") {
+        unknownBilling.calls += 1;
+        unknownBilling.callList.push({ runId, memberId: String(call2.memberId), role: "council", providerId, modelId, billing: billing.label });
+        timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: false, unknown: true });
+        continue;
+      }
+      const costUsd = isNumber(call2.costUsd) ? call2.costUsd : void 0;
+      const inputTokens = isNumber(call2.inputTokens) ? call2.inputTokens : 0;
+      const outputTokens = isNumber(call2.outputTokens) ? call2.outputTokens : 0;
+      timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
+      userPaid.calls += 1;
+      userPaid.inputTokens += inputTokens;
+      userPaid.outputTokens += outputTokens;
+      userPaid.totalTokens += inputTokens + outputTokens;
+      if (costUsd === void 0) userPaid.callsWithoutCost += 1;
+      else {
+        userPaid.callsWithCost += 1;
+        userPaid.reportedCost += costUsd;
+      }
+      if (costUsd === void 0) runsWithIncompleteCost.add(runId);
+      addBucket(providerBuckets, providerId);
+      addBucket(modelBuckets, `${providerId}::${modelId}`);
+      addCall(providerBuckets.get(providerId), { role: "council", inputTokens, outputTokens, costUsd, runId });
+      addCall(modelBuckets.get(`${providerId}::${modelId}`), { role: "council", inputTokens, outputTokens, costUsd, runId });
+    }
+  }
+  function addTriage(record6, runId) {
+    const triage = record6.triage;
+    if (!isRecord14(triage) || typeof triage["status"] !== "string") return;
+    triageRunCount.ran += 1;
+    const status2 = triage["status"];
+    const value = triageBuckets.get(status2) ?? { probabilities: [], thresholds: [], providers: /* @__PURE__ */ new Set(), models: /* @__PURE__ */ new Set(), tokens: 0, costReported: 0, costNotReported: 0, runIds: /* @__PURE__ */ new Set() };
+    if (isNumber(triage["probability"])) value.probabilities.push(triage["probability"]);
+    if (isNumber(triage["threshold"])) value.thresholds.push(triage["threshold"]);
+    if (typeof triage["providerId"] === "string") value.providers.add(triage["providerId"]);
+    const modelId = typeof triage["answeredModelId"] === "string" ? triage["answeredModelId"] : typeof triage["configuredModelId"] === "string" ? triage["configuredModelId"] : void 0;
+    if (modelId) value.models.add(modelId);
+    const inputTokens = isNumber(triage["inputTokens"]) ? triage["inputTokens"] : 0;
+    const outputTokens = isNumber(triage["outputTokens"]) ? triage["outputTokens"] : 0;
+    value.tokens += inputTokens + outputTokens;
+    value.runIds.add(runId);
+    triageBuckets.set(status2, value);
+    const called = typeof triage["answeredModelId"] === "string" || inputTokens + outputTokens > 0 || isNumber(triage["costUsd"]);
+    if (!called) return;
+    const billing = billingOf(triage);
+    if (billing.kind === "hosted") {
+      hosted.calls += 1;
+      if (billing.planShare !== null) {
+        hosted.withPlanShare += 1;
+        hosted.planShares.push(billing.planShare);
+      } else hosted.withoutPlanShare += 1;
+      hosted.callList.push({ runId, memberId: "triage", role: "triage", providerId: typeof triage["providerId"] === "string" ? triage["providerId"] : "unknown", modelId: modelId ?? "unknown", planShare: billing.planShare });
+      timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: true, unknown: false });
+      return;
+    }
+    if (billing.kind === "unknown") {
+      unknownBilling.calls += 1;
+      unknownBilling.callList.push({ runId, memberId: "triage", role: "triage", providerId: "unknown", modelId: modelId ?? "unknown", billing: billing.label });
+      timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: false, unknown: true });
+      return;
+    }
+    const costUsd = isNumber(triage["costUsd"]) ? triage["costUsd"] : void 0;
+    timelineFor(runId, { tokens: inputTokens + outputTokens, costUsd, hosted: false, unknown: false });
+    if (costUsd === void 0) value.costNotReported += 1;
+    else value.costReported += 1;
+    userPaid.calls += 1;
+    userPaid.inputTokens += inputTokens;
+    userPaid.outputTokens += outputTokens;
+    userPaid.totalTokens += inputTokens + outputTokens;
+    if (costUsd === void 0) userPaid.callsWithoutCost += 1;
+    else {
+      userPaid.callsWithCost += 1;
+      userPaid.reportedCost += costUsd;
+    }
+    if (costUsd === void 0) runsWithIncompleteCost.add(runId);
+    const providerId = typeof triage["providerId"] === "string" ? triage["providerId"] : "unknown";
+    const triageModel = modelId ?? "unknown";
+    addBucket(providerBuckets, providerId);
+    addBucket(modelBuckets, `${providerId}::${triageModel}`);
+    addCall(providerBuckets.get(providerId), { role: "triage", inputTokens, outputTokens, costUsd, runId });
+    addCall(modelBuckets.get(`${providerId}::${triageModel}`), { role: "triage", inputTokens, outputTokens, costUsd, runId });
+  }
+  function addBucket(buckets, key2) {
+    if (!buckets.has(key2)) buckets.set(key2, newBucket());
+  }
+}
+function emptyMoney() {
+  return {
+    userPaid: { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCostUsd: null, callsWithReportedCost: 0, callsWithoutReportedCost: 0 },
+    hosted: { calls: 0, withPlanShare: 0, withoutPlanShare: 0, planShares: [], callList: [] },
+    unknownBilling: { calls: 0, callList: [] },
+    runsWithIncompleteCost: 0,
+    shareOfRunsWithIncompleteCost: 0,
+    byProvider: [],
+    byModel: []
+  };
+}
+async function readRunSummaries(projectRoot) {
+  let stateDir;
+  try {
+    stateDir = await resolveStateDir(projectRoot);
+  } catch {
+    return { runs: [], invalid: [] };
+  }
+  const listing = await listRuns(stateDir);
+  const library = await listedLibrary();
+  const runs = [];
+  const details = await readDetails(projectRoot, listing.runs);
+  for (const [index, file] of listing.runs.entries()) {
+    try {
+      const read = details[index];
+      if ("error" in read) throw read.error;
+      const detail = read.detail;
+      const councilStatus = detail.council.state === "ok" ? detail.council.record.status : detail.council.state === "missing" ? "none" : detail.council.state;
+      const reported = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
+      for (const row of detail.reportRows) reported[row.status] += 1;
+      const waivers = reported.OUT_OF_SCOPE;
+      const costUsd = detail.council.state === "ok" && isNumber(detail.council.record.totals.costUsd) ? detail.council.record.totals.costUsd : null;
+      const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries) : null;
+      runs.push({
+        runId: file.runId,
+        startedAt: file.startedAt,
+        endedAt: detail.endedAt,
+        status: detail.status,
+        endReason: detail.endReason,
+        durationMs: detail.durationMs,
+        gateVerdict: detail.gate?.lastVerdict ?? null,
+        blocks: detail.gate?.blocks ?? null,
+        councilStatus,
+        planned: detail.requirements.length,
+        reported,
+        waivers,
+        passWithWaivers: detail.gate?.lastVerdict === "PASS" && waivers > 0,
+        costUsd,
+        costReported: costUsd !== null,
+        receiptPath: detail.receipt?.path ?? null,
+        receiptValid: detail.receipt?.exists ? detail.receipt.verification?.valid ?? null : null,
+        planProblem: detail.planProblem,
+        promptLength: detail.prompt.length,
+        edition: edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null,
+        setupProblem: detail.setupProblem,
+        advisory: detail.setup?.requirements === "advisory",
+        gateRepeats: detail.gate?.repeats ?? null
+      });
+    } catch (error) {
+      listing.invalid.push({ file: file.file, error: `the run summary could not be built: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+  runs.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt));
+  return { runs, invalid: listing.invalid };
+}
+
+// src/home.ts
+var HOME_PERIODS = ["today", "7d", "30d", "all"];
+var MAX_PROJECTS = 50;
+var MAX_DETAIL_READS_PER_PROJECT = 60;
+var MAX_COUNCIL_READS_PER_PROJECT = 400;
+var MAX_CAUGHT_ITEMS = 25;
+var BLOCK_RULE_WORDS = {
+  "notched-state": "tried to change Notched's own records or settings",
+  "skip-verification": "tried to skip verification hooks",
+  "check-changed": "tried to change what Notched checks"
+};
+var homeRoutes = async (url, method, _request, response, helpers) => {
+  if (url.pathname !== "/api/home") return false;
+  if (method !== "GET") helpers.fail(405, "Method not allowed.");
+  const requested = url.searchParams.get("period") ?? "7d";
+  if (!HOME_PERIODS.includes(requested)) helpers.fail(400, "period must be today, 7d, 30d, or all.");
+  helpers.sendJson(response, 200, await readHome(helpers.projectRoot, requested));
+  return true;
+};
+function homeWindow(period, now) {
+  if (period === "all") return { start: null, label: "All recorded runs" };
+  if (period === "7d") return { start: new Date(now.getTime() - 7 * 864e5), label: "Last 7 days" };
+  if (period === "30d") return { start: new Date(now.getTime() - 30 * 864e5), label: "Last 30 days" };
+  const start = new Date(now.getTime());
+  start.setHours(0, 0, 0, 0);
+  return { start, label: "Today" };
+}
+async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Date()) {
+  const window = homeWindow(period, now);
+  const startMs = window.start ? window.start.getTime() : null;
+  const inWindow = (iso) => {
+    if (!iso) return false;
+    const time2 = Date.parse(iso);
+    return Number.isFinite(time2) && (startMs === null || time2 >= startMs);
+  };
+  const notes = [];
+  const editionSummary2 = await readEditionSummary(desktopProjectRoot).catch((error) => {
+    notes.push(`The Profile in use could not be read: ${message(error)}`);
+    return null;
+  });
+  const seen = await readSeenProjects().catch((error) => {
+    notes.push(`The list of projects could not be read: ${message(error)}`);
+    return [];
+  });
+  const roots = /* @__PURE__ */ new Map();
+  for (const item of seen) roots.set(key(item.path), { path: item.path, lastRunAt: item.lastRunAt });
+  if (!roots.has(key(desktopProjectRoot)) && existsSync5(join34(desktopProjectRoot, ".notched", "claude-code"))) {
+    roots.set(key(desktopProjectRoot), { path: desktopProjectRoot, lastRunAt: null });
+  }
+  let projects = [...roots.values()].filter((item) => existsSync5(item.path));
+  if (projects.length > MAX_PROJECTS) {
+    notes.push(`Only the ${MAX_PROJECTS} most recent projects are counted.`);
+    projects = projects.sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? "")).slice(0, MAX_PROJECTS);
+  }
+  const totals = { tasks: 0, checked: 0, passed: 0, failed: 0, notSure: 0, notChecked: 0 };
+  const caughtItems = [];
+  let caughtCount = 0;
+  let answered = 0;
+  let wrong = 0;
+  let userPaid = null;
+  let callsWithCost = 0;
+  let callsWithoutCost = 0;
+  const councilSeconds = [];
+  const projectRows = [];
+  const usagePeriod = period === "today" || period === "7d" ? period : "all";
+  const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now))])));
+  for (const [projectIndex, project] of projects.entries()) {
+    const name = basename3(project.path) || project.path;
+    const [summaryRead, usageRead] = reads[projectIndex];
+    let runs = [];
+    try {
+      if ("error" in summaryRead) throw summaryRead.error;
+      const read = summaryRead.value;
+      runs = read.runs;
+      if (read.invalid.length) notes.push(`${name}: ${read.invalid.length} run record(s) could not be read and are left out.`);
+    } catch (error) {
+      notes.push(`${name}: runs could not be read (${message(error)}).`);
+    }
+    const periodRuns = runs.filter((run4) => inWindow(run4.startedAt));
+    for (const run4 of periodRuns) {
+      totals.tasks += 1;
+      const gated = run4.receiptPath !== null && (run4.gateVerdict === "PASS" || run4.gateVerdict === "FAIL" || run4.gateVerdict === "UNKNOWN");
+      if (!gated) {
+        totals.notChecked += 1;
+        continue;
+      }
+      totals.checked += 1;
+      if (run4.gateVerdict === "PASS") totals.passed += 1;
+      else if (run4.gateVerdict === "FAIL") totals.failed += 1;
+      else totals.notSure += 1;
+    }
+    let usage = null;
+    if ("error" in usageRead) notes.push(`${name}: usage could not be read (${message(usageRead.error)}).`);
+    else usage = usageRead.value;
+    const failingByRun = /* @__PURE__ */ new Map();
+    if (usage && usage.available) {
+      for (const check of usage.gate.failingChecks) {
+        for (const runId of check.runIds) failingByRun.set(runId, [...failingByRun.get(runId) ?? [], check.checkId]);
+      }
+      if (period === "30d") {
+        const firstDay = window.start ? window.start.toISOString().slice(0, 10) : "";
+        for (const bucket of usage.timeline) {
+          if (bucket.key < firstDay) continue;
+          if (bucket.reportedCostUsd !== null && bucket.reportedCostUsd > 0) userPaid = (userPaid ?? 0) + bucket.reportedCostUsd;
+          callsWithoutCost += bucket.unreportedCalls;
+          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls - bucket.hostedCalls - bucket.unknownBillingCalls);
+        }
+      } else {
+        const paid = usage.money.userPaid;
+        if (paid.reportedCostUsd !== null) userPaid = (userPaid ?? 0) + paid.reportedCostUsd;
+        callsWithCost += paid.callsWithReportedCost;
+        callsWithoutCost += paid.callsWithoutReportedCost;
+      }
+    } else if (usage && !usage.available && usage.reason) {
+      notes.push(`${name}: ${usage.reason}`);
+    }
+    const blockedRuns = periodRuns.filter((run4) => (run4.blocks ?? 0) > 0);
+    if (blockedRuns.length > MAX_DETAIL_READS_PER_PROJECT) notes.push(`${name}: only the ${MAX_DETAIL_READS_PER_PROJECT} most recent blocked runs are described.`);
+    for (const run4 of blockedRuns) {
+      caughtCount += run4.blocks ?? 0;
+    }
+    for (const run4 of blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT)) {
+      let what = "The agent was stopped before it could finish.";
+      try {
+        const detail = await readRunDetail(project.path, run4.runId);
+        what = describeBlock(detail, failingByRun.get(run4.runId) ?? []);
+      } catch (error) {
+        notes.push(`${name}: run ${run4.runId.slice(0, 8)} could not be described (${message(error)}).`);
+      }
+      caughtItems.push({ project: project.path, projectName: name, runId: run4.runId, when: run4.endedAt ?? run4.startedAt, what, attempts: run4.blocks ?? 0, kind: "stop-blocked" });
+    }
+    try {
+      const root = await findProjectRoot(project.path);
+      if (key(root) === key(project.path)) {
+        const live = await loadLiveRuns(project.path);
+        for (const session of live.sessions) {
+          for (const liveRun of session.runs) {
+            for (const event of liveRun.events) {
+              if (event.supervisor?.action !== "block" || !inWindow(event.receivedAt)) continue;
+              caughtCount += 1;
+              const words = BLOCK_RULE_WORDS[event.supervisor.rule] ?? "tried an action Supervisor does not allow";
+              caughtItems.push({ project: project.path, projectName: name, runId: liveRun.runId, when: event.receivedAt, what: `Supervisor stopped an action: the agent ${words}.`, attempts: 1, kind: "action-blocked" });
+            }
+          }
+        }
+      }
+    } catch (error) {
+      notes.push(`${name}: live events could not be read (${message(error)}).`);
+    }
+    try {
+      const read = await readFeedback(project.path);
+      const summary = feedbackSummary(read.answers, startMs);
+      answered += summary.answered;
+      wrong += summary.wrong;
+    } catch (error) {
+      notes.push(`${name}: your feedback could not be read (${message(error)}).`);
+    }
+    try {
+      const stateDir = await resolveStateDir(project.path);
+      for (const run4 of periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT)) {
+        const text4 = await readFile33(join34(stateDir, "council", `${run4.runId}.json`), "utf8").catch(() => void 0);
+        if (text4 === void 0) continue;
+        try {
+          const record6 = JSON.parse(text4);
+          const duration = record6.totals?.durationMs;
+          const planned = Array.isArray(record6.calls) && record6.calls.length > 0;
+          if (planned && typeof duration === "number" && Number.isFinite(duration) && duration >= 0) councilSeconds.push(duration / 1e3);
+        } catch {
+        }
+      }
+    } catch {
+    }
+    const projectEdition = await readEditionSummary(project.path).catch(() => null);
+    projectRows.push({
+      name,
+      path: project.path,
+      lastRunAt: runs[0]?.startedAt ?? project.lastRunAt,
+      editionName: projectEdition?.state === "ok" ? projectEdition.editionName : null,
+      source: projectEdition?.source ?? null,
+      lastVerdict: runs[0]?.gateVerdict ?? null
+    });
+  }
+  caughtItems.sort((a, b) => b.when.localeCompare(a.when));
+  projectRows.sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? ""));
+  if (period === "30d") notes.push("For the last 30 days, model cost is counted by whole UTC days.");
+  return {
+    period,
+    periodLabel: window.label,
+    windowStart: window.start ? window.start.toISOString() : null,
+    generatedAt: now.toISOString(),
+    edition: {
+      state: editionSummary2?.state ?? "none",
+      editionName: editionSummary2?.editionName ?? null,
+      source: editionSummary2?.source ?? null,
+      where: editionSummary2?.where ?? null
+    },
+    totals,
+    caught: { count: caughtCount, items: caughtItems.slice(0, MAX_CAUGHT_ITEMS) },
+    feedback: answered > 0 ? { answered, wrong } : null,
+    cost: {
+      userPaidUsd: userPaid === null ? null : Number(userPaid.toFixed(6)),
+      callsWithCost,
+      callsWithoutCost,
+      councilMedianSeconds: median(councilSeconds),
+      councilRuns: councilSeconds.length
+    },
+    projects: projectRows,
+    notes
+  };
+}
+function describeBlock(detail, failingChecks) {
+  const parts = [];
+  const checks = [.../* @__PURE__ */ new Set([...failingChecks, ...(detail.receipt?.checks ?? []).filter((check) => check.status !== "PASS").map((check) => check.id)])];
+  if (checks.length) parts.push(`checks failed (${checks.join(", ")})`);
+  const findings = detail.finalReview.attempts.flatMap((attempt) => attempt.findings);
+  const contradicted = findings.filter((finding) => finding.status === "CONTRADICTED").length;
+  const unverified = findings.filter((finding) => finding.status === "UNVERIFIED").length;
+  if (contradicted) parts.push(`${contradicted} claim${contradicted === 1 ? "" : "s"} contradicted by the evidence`);
+  if (unverified && detail.finalReview.attempts.some((attempt) => attempt.blockOn === "unverified")) parts.push(`${unverified} claim${unverified === 1 ? "" : "s"} not backed by evidence`);
+  const unaccounted = detail.reportRows.filter((row) => row.status !== "PASS" && row.status !== "OUT_OF_SCOPE").length;
+  if (!parts.length && detail.requirements.length && (detail.report.state !== "ok" || unaccounted > 0)) parts.push("to-dos not accounted for");
+  if (!parts.length) return "The agent was stopped before it could finish.";
+  const text4 = parts.join("; ");
+  return `${text4.charAt(0).toUpperCase()}${text4.slice(1)}.`;
+}
+function median(values) {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const value = sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  return Number(value.toFixed(1));
+}
+function key(path) {
+  const value = resolve12(path).replaceAll("\\", "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? value.toLowerCase() : value;
+}
+function message(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// src/connections.ts
+import { readFile as readFile34 } from "node:fs/promises";
+import { join as join35 } from "node:path";
+var PREVIEW_KIND2 = "connections";
 var PLUGIN_ALREADY_CONNECTED = "The Notched plugin for Claude Code is already connected. Connecting here as well makes the plugin step aside, and the hooks added here run instead; keep one of the two.";
 var ACTIONS = /* @__PURE__ */ new Set(["connect", "update", "disconnect"]);
 async function readSourceHash(path) {
   try {
-    const value = JSON.parse(await readFile32(path, "utf8"));
+    const value = JSON.parse(await readFile34(path, "utf8"));
     if (typeof value === "object" && value !== null && typeof value.sourceHash === "string") {
       return value.sourceHash;
     }
@@ -8207,21 +8505,21 @@ async function readSourceHash(path) {
 }
 async function exists2(path) {
   try {
-    await readFile32(path);
+    await readFile34(path);
     return true;
   } catch {
     return false;
   }
 }
 async function readConnections(projectRoot, notchedRoot) {
-  const distDir = join33(notchedRoot, "apps", "claude-code-hook", "dist");
+  const distDir = join35(notchedRoot, "apps", "claude-code-hook", "dist");
   const [install, keys, built, builtHash, installedHash, crashes, pluginState] = await Promise.all([
     notchedInstallStatus(projectRoot),
     describeProviderSettings(projectRoot),
-    exists2(join33(distDir, "hook.mjs")),
-    readSourceHash(join33(distDir, "hook-build.json")),
-    readSourceHash(join33(installedHookDir(), "hook-build.json")),
-    readHookCrashes(join33(projectRoot, ".notched", "claude-code")),
+    exists2(join35(distDir, "hook.mjs")),
+    readSourceHash(join35(distDir, "hook-build.json")),
+    readSourceHash(join35(installedHookDir(), "hook-build.json")),
+    readHookCrashes(join35(projectRoot, ".notched", "claude-code")),
     readPluginState()
   ]);
   const plugin = pluginInUse(pluginState);
@@ -8254,7 +8552,7 @@ async function readConnections(projectRoot, notchedRoot) {
     keys: { openrouter: sourceWithPlugin(keys.OPENROUTER_API_KEY, "OPENROUTER_API_KEY", pluginState), jev: sourceWithPlugin(keys.JEV_API_KEY, "JEV_API_KEY", pluginState) },
     missingKeys: await missingProviderKeys(projectRoot, pluginState),
     notchedHome: home,
-    keyFile: join33(home, ".env.local")
+    keyFile: join35(home, ".env.local")
   };
 }
 async function missingProviderKeys(projectRoot, pluginState) {
@@ -8308,7 +8606,7 @@ var connectionRoutes = async (url, method, request, response, helpers) => {
     } catch (error) {
       throw helpers.fail(409, error instanceof Error ? error.message : String(error));
     }
-    const token = helpers.previews.remember(PREVIEW_KIND, { action, plan });
+    const token = helpers.previews.remember(PREVIEW_KIND2, { action, plan });
     const changes = describePlan(plan, action);
     if (action !== "disconnect" && pluginInUse(await readPluginState())) changes.push(PLUGIN_ALREADY_CONNECTED);
     helpers.sendJson(response, 200, { token, action, changes });
@@ -8320,7 +8618,7 @@ var connectionRoutes = async (url, method, request, response, helpers) => {
     if (record6["confirm"] !== true) throw helpers.fail(400, "Connecting requires an explicit confirm:true after a preview.");
     const token = record6["token"];
     if (typeof token !== "string" || token.length === 0) throw helpers.fail(400, "The preview token is required.");
-    const pending2 = helpers.previews.take(PREVIEW_KIND, token);
+    const pending2 = helpers.previews.take(PREVIEW_KIND2, token);
     if (!pending2) throw helpers.fail(400, "Unknown, expired, or already used preview token. Preview again.");
     let done;
     try {
@@ -8336,14 +8634,14 @@ var connectionRoutes = async (url, method, request, response, helpers) => {
 };
 
 // src/libraryInstall.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
-import { lstat as lstat4, mkdir as mkdir17, readdir as readdir11, readFile as readFile33, rename as rename8, rm as rm11, writeFile as writeFile16 } from "node:fs/promises";
-import { join as join34 } from "node:path";
+import { randomUUID as randomUUID9 } from "node:crypto";
+import { lstat as lstat4, mkdir as mkdir19, readdir as readdir12, readFile as readFile35, rename as rename10, rm as rm11, writeFile as writeFile18 } from "node:fs/promises";
+import { join as join36 } from "node:path";
 var MAX_PACKAGE_BYTES2 = 512 * 1024;
 var STABLE_ID5 = /^[a-z][a-z0-9._-]*$/;
 var VERSION = /^\d+\.\d+$/;
 function installedLibraryDir(environment = process.env) {
-  return join34(notchedHome(environment), "library");
+  return join36(notchedHome(environment), "library");
 }
 async function planInstall2(value, environment = process.env) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("The file is not a Profile package (expected a JSON object).");
@@ -8376,7 +8674,7 @@ async function planInstall2(value, environment = process.env) {
       if (line) warnings.push(`${label}: ${line}`);
     }
   }
-  const path = join34(installedLibraryDir(environment), `${pkg.id}-${pkg.version}.json`);
+  const path = join36(installedLibraryDir(environment), `${pkg.id}-${pkg.version}.json`);
   return {
     plan: { path, text: text4, profileId: pkg.id, version: pkg.version, packageHash: validation.packageHash },
     preview: { name: pkg.displayName, profileId: pkg.id, version: pkg.version, format: v2 ? "notched.profile/2" : "notched.profile/1", publisher, editions, sealed, warnings, target: path }
@@ -8384,19 +8682,19 @@ async function planInstall2(value, environment = process.env) {
 }
 async function applyInstall2(plan, environment = process.env) {
   const dir = installedLibraryDir(environment);
-  await mkdir17(dir, { recursive: true });
+  await mkdir19(dir, { recursive: true });
   const info = await lstat4(dir);
   if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("The library folder is not a plain folder; nothing was installed.");
-  const temporary = join34(dir, `.${plan.profileId}-${plan.version}.${randomUUID7()}.tmp`);
+  const temporary = join36(dir, `.${plan.profileId}-${plan.version}.${randomUUID9()}.tmp`);
   try {
-    await writeFile16(temporary, plan.text, { encoding: "utf8", flag: "wx" });
+    await writeFile18(temporary, plan.text, { encoding: "utf8", flag: "wx" });
     try {
       await lstat4(plan.path);
       throw new Error(`${plan.profileId} ${plan.version} appeared in the library meanwhile; nothing was installed.`);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    await rename8(temporary, plan.path);
+    await rename10(temporary, plan.path);
   } finally {
     await rm11(temporary, { force: true }).catch(() => void 0);
   }
@@ -8407,10 +8705,10 @@ async function planRemove(profileId, version, environment = process.env) {
   if (!entry) throw new Error(`${profileId} ${version} is not in the library.`);
   if (entry.source !== "installed") throw new Error("Built-in Profiles come with Notched and cannot be removed.");
   const dir = installedLibraryDir(environment);
-  for (const name of (await readdir11(dir)).filter((file) => file.endsWith(".json"))) {
-    const path = join34(dir, name);
+  for (const name of (await readdir12(dir)).filter((file) => file.endsWith(".json"))) {
+    const path = join36(dir, name);
     try {
-      const value = JSON.parse((await readFile33(path, "utf8")).replace(/^﻿/, ""));
+      const value = JSON.parse((await readFile35(path, "utf8")).replace(/^﻿/, ""));
       if (value.id === profileId && value.version === version) return { path, profileId, version };
     } catch {
     }
@@ -8468,7 +8766,7 @@ var libraryInstallRoutes = async (url, method, request, response, helpers) => {
 
 // src/server.ts
 var HERE2 = dirname11(fileURLToPath4(import.meta.url));
-var PUBLIC_DIR = join35(HERE2, "..", "public");
+var PUBLIC_DIR = join37(HERE2, "..", "public");
 var HOST = "127.0.0.1";
 var MAX_BODY_BYTES = 1048576;
 var CONTENT_SECURITY_POLICY = [
@@ -8554,10 +8852,10 @@ async function serveStatic(url, request, response) {
   if (pathname.includes("\0")) throw new HttpError(400, "Malformed path.");
   const relative4 = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   if (relative4.split(/[\\/]/).some((segment) => segment.startsWith("."))) throw new HttpError(404, "Not found.");
-  const candidate = normalize2(join35(PUBLIC_DIR, relative4));
+  const candidate = normalize2(join37(PUBLIC_DIR, relative4));
   const base = `${normalize2(PUBLIC_DIR)}${sep4}`;
   if (!candidate.startsWith(base)) throw new HttpError(404, "Not found.");
-  const content = await readFile34(candidate).catch(() => null);
+  const content = await readFile36(candidate).catch(() => null);
   if (content === null) throw new HttpError(404, "Not found.");
   response.writeHead(200, {
     ...baseHeaders(),
@@ -8609,7 +8907,7 @@ function parseFeedbackInput(value) {
     ...typeof requirementId === "string" ? { requirementId } : {}
   };
 }
-var SCREEN_ROUTES = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes];
+var SCREEN_ROUTES = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes];
 function screenHelpers(context) {
   return {
     projectRoot: context.projectRoot,
@@ -8623,7 +8921,7 @@ function screenHelpers(context) {
       remember(kind, plan) {
         const now = Date.now();
         for (const [key2, pending2] of context.pendingScreenPreviews) if (pending2.expiresAt < now) context.pendingScreenPreviews.delete(key2);
-        const token = randomUUID8();
+        const token = randomUUID10();
         context.pendingScreenPreviews.set(token, { kind, plan, expiresAt: now + 2 * 6e4 });
         return token;
       },
@@ -8735,7 +9033,7 @@ async function handle(request, response, context) {
       }
       const plan = await planEditionChange({ scope, projectRoot, ...selection ? { selection } : {} });
       pruneExpiredPreviews(context);
-      const token = randomUUID8();
+      const token = randomUUID10();
       context.pendingEditionPreviews.set(token, { scope, selection: selection ?? null, projectRoot, expiresAt: Date.now() + 2 * 6e4 });
       sendJson(response, 200, { token, preview: { scope, projectRoot, target: plan.target, needs: plan.needs } });
       return;
@@ -8785,8 +9083,8 @@ async function handle(request, response, context) {
   }
 }
 async function startNotchedServer(options = {}) {
-  const projectRoot = await findProjectRoot(join35(HERE2, "..", ".."));
-  const notchedRoot = await findNotchedRoot(join35(HERE2, "..", ".."));
+  const projectRoot = await findProjectRoot(join37(HERE2, "..", ".."));
+  const notchedRoot = await findNotchedRoot(join37(HERE2, "..", ".."));
   const context = { projectRoot, notchedRoot, pendingEditionPreviews: /* @__PURE__ */ new Map(), pendingScreenPreviews: /* @__PURE__ */ new Map(), boundPort: 0, ...options.onSignInFinished ? { onSignInFinished: options.onSignInFinished } : {} };
   const server = createServer((request, response) => {
     void handle(request, response, context);
@@ -8795,7 +9093,7 @@ async function startNotchedServer(options = {}) {
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new Error(`Invalid port '${String(options.port)}'. Use 0 for an OS-assigned port or an integer up to 65535.`);
   }
-  await new Promise((resolve13, reject) => {
+  await new Promise((resolve14, reject) => {
     const onError = (error) => {
       server.off("listening", onListening);
       if (error.code === "EADDRINUSE") reject(new Error(`Port ${requestedPort} is already in use on ${HOST}. Stop that process or use PORT=0.`));
@@ -8803,7 +9101,7 @@ async function startNotchedServer(options = {}) {
     };
     const onListening = () => {
       server.off("error", onError);
-      resolve13();
+      resolve14();
     };
     server.once("error", onError);
     server.once("listening", onListening);
@@ -8817,32 +9115,32 @@ async function startNotchedServer(options = {}) {
     origin: `http://${HOST}:${address.port}`,
     port: address.port,
     summary: { projectRoot, notchedRoot },
-    close: () => new Promise((resolve13) => {
-      server.close(() => resolve13());
+    close: () => new Promise((resolve14) => {
+      server.close(() => resolve14());
       server.closeAllConnections?.();
     })
   };
 }
 async function findNotchedRoot(startDir) {
-  const markers = [join35("apps", "claude-code-hook", "src", "main.ts"), join35("node_modules", "tsx", "dist", "cli.mjs")];
-  let directory = resolve12(startDir);
+  const markers = [join37("apps", "claude-code-hook", "src", "main.ts"), join37("node_modules", "tsx", "dist", "cli.mjs")];
+  let directory = resolve13(startDir);
   for (let depth = 0; depth < 12; depth += 1) {
-    if (await exists3(join35(directory, "release.json")) && await exists3(join35(directory, "apps", "claude-code-hook", "dist"))) return directory;
+    if (await exists3(join37(directory, "release.json")) && await exists3(join37(directory, "apps", "claude-code-hook", "dist"))) return directory;
     let found = true;
     for (const marker of markers) {
       try {
-        await lstat5(join35(directory, marker));
+        await lstat5(join37(directory, marker));
       } catch {
         found = false;
         break;
       }
     }
     if (found) return directory;
-    const parent = resolve12(directory, "..");
+    const parent = resolve13(directory, "..");
     if (parent === directory) break;
     directory = parent;
   }
-  return resolve12(startDir);
+  return resolve13(startDir);
 }
 async function exists3(path) {
   try {

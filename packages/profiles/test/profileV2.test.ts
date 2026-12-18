@@ -199,7 +199,7 @@ test("the library lists v1 and v2 side by side; entries stays v1 for today's run
   writeFileSync(join(root, "library", "broken.json"), JSON.stringify(broken));
 
   const listing = await listLibrary({ libraryDir: join(root, "library") });
-  assert.deepEqual(listing.entries.map((entry) => entry.profileId).sort(), ["core", "core", "general"]);
+  assert.deepEqual(listing.entries.map((entry) => entry.profileId).sort(), ["core", "core", "general", "general"]);
   // Built-ins (the v2 starters among them) come first, then what was installed.
   const installed = (entries: Array<{ source: string; profileId: string }>) => entries.filter((entry) => entry.source === "installed").map((entry) => entry.profileId);
   assert.deepEqual(installed(listing.v2Entries).sort(), ["bug-hunter", "safe-refactor"]);

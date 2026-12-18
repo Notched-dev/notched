@@ -17,6 +17,7 @@ const NAV = [
 /** Route name -> [module, nav item it belongs to]. */
 const ROUTES = {
   overview: ["./views/overview.js", "overview"],
+  notes: ["./views/notes.js", "overview"],
   library: ["./views/library.js", "library"],
   profile: ["./views/profile.js", "library"],
   // Older links: an edition page is the Profile's page at that level; Compare became the Profile page's level table.

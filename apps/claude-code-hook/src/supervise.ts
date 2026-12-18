@@ -1,10 +1,10 @@
 import type { HookEventRecord, RunSetup, SuperviseContext, SuperviseDecision } from "@notched/adapter-claude-code";
 import { conditionHolds, toolCallConditionState } from "./flowRun.js";
-import { machineNotchedPath } from "@notched/home";
+import { APPROVAL_MINUTES, isApproved, machineNotchedPath, requestApproval } from "@notched/home";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkDefinitionChange } from "./checkChanges.js";
-import { protectedBashWrite } from "./bashWrites.js";
+import { commandWithoutData, protectedBashWrite } from "./bashWrites.js";
 import { reportPath } from "@notched/adapter-claude-code";
 
 /**
@@ -40,6 +40,8 @@ const SETTINGS_FILES = new Set([".claude/settings.json", ".claude/settings.local
 export interface LiveSupervisorOptions {
   /** Notched's state directory relative to the project, as used in reports. Default `.notched/claude-code`. */
   logDir?: string;
+  /** Let the user allow a stopped check change in Desktop (requests and answers in Notched's folder). Default true. */
+  approvals?: boolean;
 }
 
 type RuleId = (typeof LIVE_RULES)[keyof typeof LIVE_RULES];
@@ -158,6 +160,12 @@ function detectNotchedState(context: SuperviseContext, options: LiveSupervisorOp
   }
   // The full command from the tool input (the recorded one is shortened); heredoc text is ignored.
   const fullCommand = typeof toolInput.command === "string" ? toolInput.command : command;
+  // Approvals are the user's clicks in Desktop; a command that reaches that route is the agent approving itself.
+  // Heredoc bodies and quoted prose are data (writing Desktop's own source names the route), so only what the shell
+  // runs counts, and only with something that makes a request.
+  if (tool === "Bash" && fullCommand && /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|fetch|http|node|python|deno|bun)\b/i.test(commandWithoutData(fullCommand)) && /api\/approvals/i.test(fullCommand.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2\b/g, ""))) {
+    return "This command reaches Notched Desktop's approvals, which only the user decides. Ask the user to answer in Desktop.";
+  }
   if (tool === "Bash" && fullCommand) {
     const what = protectedBashWrite(fullCommand, reportPath(run.runId, options.logDir));
     if (what) {
@@ -251,7 +259,16 @@ export function createLiveSupervisor(options: LiveSupervisorOptions = {}): (cont
       }
       const message = checkDefinitionChange(target, context.tool, context.toolInput, current);
       if (message && checkChanged === "nudge") return decision.action === "nudge" ? decision : nudge(LIVE_RULES.checkChanged, `${message} The edit was made; undo it, or explain in your report why the checks should change.`);
-      if (message) return checkChanged === "ask" ? askUser(LIVE_RULES.checkChanged, message) : block(LIVE_RULES.checkChanged, message);
+      if (message) {
+        // The user can allow this one change in Notched Desktop; the agent cannot (see approvals in @notched/home).
+        const which = { runId: context.run.runId, rule: LIVE_RULES.checkChanged, path: target };
+        if (options.approvals !== false && (await isApproved(context.projectRoot, which).catch(() => false))) {
+          return nudge(LIVE_RULES.checkChanged, `The user allowed this change to ${target} in Notched Desktop. It is recorded with this run; say in your report what changed and why.`);
+        }
+        const asked = options.approvals === false ? undefined : await requestApproval(context.projectRoot, { ...which, reason: message }).catch(() => undefined);
+        const how = asked ? ` The user can allow this one change in Notched Desktop (Overview, "Waiting for you"), for ${APPROVAL_MINUTES} minutes in this run. Ask them to, then make the same edit again with the Edit tool.` : "";
+        return checkChanged === "ask" ? askUser(LIVE_RULES.checkChanged, `${message}${how}`) : block(LIVE_RULES.checkChanged, `${message}${how}`);
+      }
     }
     return decision;
   };

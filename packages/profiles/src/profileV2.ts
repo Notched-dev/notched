@@ -22,6 +22,7 @@ export type BlockType =
   | "agent-guidance"
   | "supervisor-rules"
   | "supervisor-model"
+  | "quick-check"
   | "checks"
   | "evaluator"
   | "guard"
@@ -37,6 +38,7 @@ export const BLOCK_MOMENTS: Readonly<Record<BlockType, FlowMoment>> = {
   "agent-guidance": "prompt",
   "supervisor-rules": "tool",
   "supervisor-model": "tool",
+  "quick-check": "tool",
   checks: "stop",
   evaluator: "stop",
   guard: "stop",
@@ -52,6 +54,12 @@ export type ModelSpec = ModelKind | { kind: ModelKind; prefer?: string } | { kin
 /** The live Supervisor rules a Profile can tune. Each is off, a nudge, or a block, some with a limit. */
 export const SUPERVISOR_RULE_IDS = ["notched-state", "skip-verification", "check-changed", "repeat-without-change", "test-disabled", "edit-churn"] as const;
 export type SupervisorRuleId = (typeof SUPERVISOR_RULE_IDS)[number];
+/** The quick check's questions: is the recent work still the task; is a file in a new folder needed for it. */
+export const PROBE_IDS = ["task-drift", "outside-task"] as const;
+export type ProbeId = (typeof PROBE_IDS)[number];
+/** What a supervisor-model block can escalate on: a live rule, a quick-check probe, or a question it asked to watch. */
+export const ESCALATION_RULE_IDS = [...SUPERVISOR_RULE_IDS, ...PROBE_IDS, "watch"] as const;
+export type EscalationRuleId = (typeof ESCALATION_RULE_IDS)[number];
 /**
  * `ask` stops the action with a message telling the agent to ask the user before continuing. Notched cannot ask the
  * user itself; the agent must, so `ask` is a block whose message says so.
@@ -70,11 +78,22 @@ export interface CouncilMember {
 
 export type BlockSpec =
   | { type: "triage"; summary?: string; prompt?: string; model?: ModelSpec; settings?: { threshold?: number } }
-  | { type: "context"; summary?: string; settings?: { conversationMessages?: number; shorten?: boolean; sessionRecord?: boolean } }
+  | { type: "context"; summary?: string; settings?: { conversationMessages?: number; shorten?: boolean; sessionRecord?: boolean; projectNotes?: boolean } }
   | { type: "council"; summary?: string; members: CouncilMember[]; judge?: { prompt: string; model: ModelSpec }; settings?: { requirements?: "required" | "guidance"; maxTodos?: number } }
   | { type: "agent-guidance"; summary?: string; prompt: string }
   | { type: "supervisor-rules"; summary?: string; rules: Partial<Record<SupervisorRuleId, RuleSetting>> }
-  | { type: "supervisor-model"; summary?: string; prompt: string; model: ModelSpec; settings?: { escalateOn?: SupervisorRuleId[] } }
+  /**
+   * A model that looks when the run is flagged. With `steer`, it reads the diff since the run started and steers: fine,
+   * a nudge, or (with `canStop`) a stop that holds the agent's next edit once; it may also leave questions for the
+   * quick check to watch. `preventive` adds one look at the first milestone; `maxLooks` caps the looks per run.
+   * Without `steer`, it adds advice to the rule's message from the recent tool calls only.
+   */
+  | { type: "supervisor-model"; summary?: string; prompt: string; model: ModelSpec; settings?: { escalateOn?: EscalationRuleId[]; steer?: boolean; preventive?: boolean; canStop?: boolean; maxLooks?: number } }
+  /**
+   * The checker: quick yes/no questions while the agent works (`probes`) and, with `screenClaims`, a first look at the
+   * agent's claims at the stop. Jev answers when it is available (`jev`, default true); otherwise `model` does.
+   */
+  | { type: "quick-check"; summary?: string; model: ModelSpec; settings?: { jev?: boolean; probes?: ProbeId[]; screenClaims?: boolean } }
   | { type: "checks"; summary?: string; settings?: { required?: string[] } }
   | { type: "evaluator"; summary?: string; prompt: string; model: ModelSpec; settings?: { blocks?: "never" | "fail" | "unknown" } }
   /** Checks Notched runs itself at the stop, without a model (see GUARD_CHECKS). */
@@ -357,6 +376,10 @@ function validateBlocks(blocks: unknown, prompts: Set<string>, official: boolean
         validatePromptRef(block.prompt, label, prompts, errors);
         validateModel(block.model, label, official, errors);
         break;
+      case "quick-check":
+        onlyKeys(block, ["type", "summary", "model", "settings"], label, errors);
+        validateModel(block.model, label, official, errors);
+        break;
       case "checks":
         onlyKeys(block, ["type", "summary", "settings"], label, errors);
         break;
@@ -399,9 +422,9 @@ function validateBlockSettings(type: BlockType, settings: unknown, label: string
       if (settings.threshold !== undefined && !inRange(settings.threshold, 0, 1)) errors.push(`${label} threshold must be a number from 0 to 1.`);
       return;
     case "context":
-      onlyKeys(settings, ["conversationMessages", "shorten", "sessionRecord"], where, errors);
+      onlyKeys(settings, ["conversationMessages", "shorten", "sessionRecord", "projectNotes"], where, errors);
       if (settings.conversationMessages !== undefined && !isInteger(settings.conversationMessages, 0, 50)) errors.push(`${label} conversationMessages must be a whole number from 0 to 50.`);
-      for (const key of ["shorten", "sessionRecord"]) if (settings[key] !== undefined && typeof settings[key] !== "boolean") errors.push(`${label} ${key} must be true or false.`);
+      for (const key of ["shorten", "sessionRecord", "projectNotes"]) if (settings[key] !== undefined && typeof settings[key] !== "boolean") errors.push(`${label} ${key} must be true or false.`);
       return;
     case "council":
       onlyKeys(settings, ["requirements", "maxTodos"], where, errors);
@@ -409,10 +432,22 @@ function validateBlockSettings(type: BlockType, settings: unknown, label: string
       if (settings.maxTodos !== undefined && !isInteger(settings.maxTodos, 1, MAX_TODOS)) errors.push(`${label} maxTodos must be a whole number from 1 to ${MAX_TODOS}.`);
       return;
     case "supervisor-model": {
-      onlyKeys(settings, ["escalateOn"], where, errors);
+      onlyKeys(settings, ["escalateOn", "steer", "preventive", "canStop", "maxLooks"], where, errors);
       const on = settings.escalateOn;
-      if (on !== undefined && (!Array.isArray(on) || on.length === 0 || on.some((rule) => !SUPERVISOR_RULE_IDS.includes(rule as SupervisorRuleId)) || new Set(on).size !== on.length)) {
-        errors.push(`${label} escalateOn must list distinct rule ids from: ${SUPERVISOR_RULE_IDS.join(", ")}.`);
+      if (on !== undefined && (!Array.isArray(on) || on.length === 0 || on.some((rule) => !(ESCALATION_RULE_IDS as readonly string[]).includes(rule as string)) || new Set(on).size !== on.length)) {
+        errors.push(`${label} escalateOn must list distinct rule ids from: ${ESCALATION_RULE_IDS.join(", ")}.`);
+      }
+      for (const key of ["steer", "preventive", "canStop"]) if (settings[key] !== undefined && typeof settings[key] !== "boolean") errors.push(`${label} ${key} must be true or false.`);
+      if (settings.maxLooks !== undefined && !isInteger(settings.maxLooks, 1, 8)) errors.push(`${label} maxLooks must be a whole number from 1 to 8.`);
+      if (settings.steer !== true && (settings.preventive !== undefined || settings.canStop !== undefined || settings.maxLooks !== undefined)) errors.push(`${label} preventive, canStop and maxLooks apply only with steer: true.`);
+      return;
+    }
+    case "quick-check": {
+      onlyKeys(settings, ["jev", "probes", "screenClaims"], where, errors);
+      for (const key of ["jev", "screenClaims"]) if (settings[key] !== undefined && typeof settings[key] !== "boolean") errors.push(`${label} ${key} must be true or false.`);
+      const probes = settings.probes;
+      if (probes !== undefined && (!Array.isArray(probes) || probes.some((id) => !(PROBE_IDS as readonly string[]).includes(id as string)) || new Set(probes).size !== probes.length)) {
+        errors.push(`${label} probes must list distinct probes from: ${PROBE_IDS.join(", ")} (an empty list asks none while the agent works).`);
       }
       return;
     }

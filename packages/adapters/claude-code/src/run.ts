@@ -65,8 +65,20 @@ export interface RunSetup {
    * message. The prompt is reloaded from the package, never stored.
    */
   supervisorModel?: { block: string; escalateOn: string[]; when?: FlowCondition };
+  /**
+   * The Profile's checker (a v2 quick-check block, or a v1 live supervisor step's checker settings): which quick
+   * yes/no probes run while the agent works, whether Jev answers first, the model kind that answers otherwise, and
+   * whether it screens the agent's claims at the stop before the larger model looks.
+   */
+  quickCheck?: { step: string; jev: boolean; model: { kind: "fast" | "balanced" | "strong"; prefer?: string }; probes: string[]; screenClaims: boolean };
+  /**
+   * The Profile's steering (a v2 supervisor-model block with steer, or a v1 live supervisor step's steer settings): the
+   * model that reads the diff when the run is flagged, and what it may do. `prompt` is the v2 block's prompt id,
+   * reloaded from the package (hash-checked), never stored on the run.
+   */
+  steering?: { step: string; model: { kind: "fast" | "balanced" | "strong"; prefer?: string }; escalateOn: string[]; preventive: boolean; canStop: boolean; maxLooks: number; prompt?: string; when?: FlowCondition };
   /** v2: the edition's context block: how much of the conversation Council reads, and whether long messages are shortened. */
-  contextFromProfile?: { conversationMessages?: number; shorten?: boolean };
+  contextFromProfile?: { conversationMessages?: number; shorten?: boolean; projectNotes?: boolean };
   /** v2: the edition's triage threshold, used instead of the one in Council's settings. */
   triageThreshold?: number;
   /**

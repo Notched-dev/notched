@@ -209,6 +209,7 @@ The first list (22 codes), in [`packages/receipts/src/v2/limitations.ts`](../pac
 | `model-judgment` | A verdict in the receipt is a model's judgment over the evidence it was sent, not proof. |
 | `claims-unconfirmed` | The review could not confirm some PASS claims (not blocking in this Profile). |
 | `non-blocking-result` | A step did not pass, but this Profile does not block on it. |
+| `check-matched-by-role` | A check the Profile requires (such as `test`) was matched to the project's only check that does that job under another id (such as `test-suite` running `pnpm test`); added 2026-12-18. |
 | `step-skipped` | A stop step did not run because its condition did not hold. |
 | `shared-working-tree` | Other agents' changes during the run are in the same diff. |
 | `evidence-shortened` | A reviewer saw a shortened diff or check output. |

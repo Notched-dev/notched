@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 export type BenchSuite = "triage" | "planning" | "supervisor" | "live-supervision";
 export interface BenchCaseBase { id: string }
 export interface TriageCase extends BenchCaseBase { prompt: string; context?: string; changeRequested: boolean }
-export interface PlanningCase extends BenchCaseBase { prompt: string; context?: string; /** Project facts, as Council gets them from detectProjectFacts. */ project?: string; mustCover: string[]; mustNotInclude: string[]; changeRequested?: boolean }
+export interface PlanningCase extends BenchCaseBase { prompt: string; context?: string; /** Project facts, as Council gets them from detectProjectFacts. */ project?: string; /** What Notched learned in earlier runs, as Council gets it from describeProjectNotes. */ notes?: string; mustCover: string[]; mustNotInclude: string[]; changeRequested?: boolean }
 export interface SupervisorCase extends BenchCaseBase {
   requirements: Array<{ id: string; description: string }>;
   claim: { requirementId: string; status: "PASS" | "FAIL" | "UNKNOWN"; summary: string };
@@ -45,8 +45,8 @@ export function validateCases(value: unknown): { value?: BenchCaseFile; errors: 
       if (!text(item.prompt) || typeof item.changeRequested !== "boolean" || (item.context !== undefined && typeof item.context !== "string")) errors.push(`${p} is not a valid triage case.`);
     }
     if (suite === "planning") {
-      exact(item, ["id", "prompt", "context", "project", "mustCover", "mustNotInclude", "changeRequested"], p, errors);
-      if (!text(item.prompt) || !stringArray(item.mustCover) || !stringArray(item.mustNotInclude) || (item.context !== undefined && typeof item.context !== "string") || (item.project !== undefined && typeof item.project !== "string") || (item.changeRequested !== undefined && typeof item.changeRequested !== "boolean")) errors.push(`${p} is not a valid planning case.`);
+      exact(item, ["id", "prompt", "context", "project", "notes", "mustCover", "mustNotInclude", "changeRequested"], p, errors);
+      if (!text(item.prompt) || !stringArray(item.mustCover) || !stringArray(item.mustNotInclude) || (item.context !== undefined && typeof item.context !== "string") || (item.project !== undefined && typeof item.project !== "string") || (item.notes !== undefined && typeof item.notes !== "string") || (item.changeRequested !== undefined && typeof item.changeRequested !== "boolean")) errors.push(`${p} is not a valid planning case.`);
     }
     if (suite === "supervisor") {
       exact(item, ["id", "requirements", "claim", "evidence", "label", "alsoAccept"], p, errors);

@@ -181,3 +181,5 @@ export async function recordProjectSeen(projectRoot: string, at: Date = new Date
     // Best effort only.
   }
 }
+export * from "./projectNotes.js";
+export * from "./approvals.js";

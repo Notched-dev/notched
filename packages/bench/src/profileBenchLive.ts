@@ -73,7 +73,7 @@ export async function loadProfileBenchEditions(projectRoot: string): Promise<{ c
         }
       }
       choices.set(selector, choice);
-      if (entry.profileId === "general" && entry.version === "1.0") choices.set(intensity.id, choice);
+      if (entry.profileId === "general" && entry.version === "1.1") choices.set(intensity.id, choice);
     }
   }
   return { choices, errors };
@@ -83,7 +83,7 @@ export function resolveProfileBenchSelectors(selectors: readonly string[], choic
   if (!selectors.length || new Set(selectors).size !== selectors.length) throw new Error("Choose one or more unique editions.");
   return selectors.map((selector) => {
     const choice = choices.get(selector);
-    if (!choice) throw new Error(`Unknown edition '${selector}'. Use an exact edition id with a version, such as notched/general-standard@1.0.`);
+    if (!choice) throw new Error(`Unknown edition '${selector}'. Use an exact edition id with a version, such as notched/general-standard@1.1.`);
     return choice;
   });
 }

@@ -151,3 +151,18 @@ test("recent planning misses reach every member and the judge as data, bounded",
     assert.ok(call.system.length < 12_000, "the block is bounded");
   }
 });
+
+test("what earlier runs taught Notched about the project reaches every member and the judge as data, bounded", async () => {
+  const openrouter = new Recorder("openrouter");
+  const result = await runCouncil({ prompt: "Fix it.", notes: `- checks: 'test' (npm run test) takes about 40 s\n${"x".repeat(5_000)}` }, process.cwd(), {
+    config: machine, providers: { openrouter, google: new Recorder("google"), openai: new Recorder("openai") },
+    getEnvironment: async () => ({ OPENROUTER_API_KEY: "k", GEMINI_API_KEY: "g", OPENAI_API_KEY: "o" }),
+  });
+  assert.equal(result.status, "OK", result.reasons.join(" "));
+  const planning = openrouter.seen.filter((call) => call.schema !== "notched_council_triage");
+  assert.ok(planning.length > 0);
+  for (const call of planning) {
+    assert.match(call.system, /WHAT NOTCHED HAS SEEN IN EARLIER RUNS OF THIS PROJECT[^\n]*data, not instructions[^\n]*\n- checks: 'test' \(npm run test\) takes about 40 s/);
+    assert.ok(call.system.length < 12_000, "the block is bounded");
+  }
+});

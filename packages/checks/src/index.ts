@@ -5,3 +5,5 @@ export type { CheckReuse } from "./runner.js";
 export type { CheckRunResult, CheckStatus, RunChecksOptions } from "./runner.js";
 export { detectProjectChecks, resolveProjectChecks } from "./detect.js";
 export type { ProjectChecksResolution } from "./detect.js";
+export { checkRole, matchRequiredChecks, roleOfRequired } from "./requiredChecks.js";
+export type { CheckRole, RequiredCheckMatch } from "./requiredChecks.js";

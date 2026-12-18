@@ -15,6 +15,7 @@ export * from "./settings.js";
 export * from "./install.js";
 export * from "./machineInstall.js";
 export * from "./tree.js";
+export * from "./symbols.js";
 export * from "./researchCapture.js";
 export * from "./editionSetup.js";
 export * from "./installedHookEditions.js";

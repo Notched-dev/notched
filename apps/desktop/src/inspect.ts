@@ -32,6 +32,11 @@ const TOPICS: Record<string, Topic> = {
       return [`/api/receipts/one?${new URLSearchParams({ project, runId: a[0] })}`, `/api/live-runs/run?${new URLSearchParams({ runId: a[0] })}`];
     },
   },
+  notes: {
+    what: "What Notched has learned about a project (machine-local notes) and which reach models.",
+    usage: "notes [--project <dir>]",
+    paths: (_a, o) => [`/api/project-notes${o.project ? `?${new URLSearchParams({ project: o.project })}` : ""}`],
+  },
   library: { what: "The Profiles in the library, their strictness levels, and which is in use.", usage: "library", paths: () => ["/api/library"] },
   profile: {
     what: "One Profile's page: levels side by side, how a level works, what it needs here.",
@@ -56,7 +61,7 @@ const TOPICS: Record<string, Topic> = {
   screen: { what: "Opens Desktop's real window in capture mode and saves each screen: a PNG, its visible text, console errors.", usage: "screen [route ...] [--text], e.g. screen overview runs profile/core/1.1/strict", paths: () => [] },
 };
 
-const ALLOWED = new Set(["/api/home", "/api/receipts", "/api/receipts/one", "/api/live-runs", "/api/live-runs/run", "/api/library", "/api/profile", "/api/profile-settings", "/api/settings", "/api/settings/models", "/api/connections", "/api/health"]);
+const ALLOWED = new Set(["/api/home", "/api/receipts", "/api/receipts/one", "/api/live-runs", "/api/live-runs/run", "/api/library", "/api/profile", "/api/profile-settings", "/api/settings", "/api/settings/models", "/api/connections", "/api/health", "/api/project-notes"]);
 
 // ------------------------------------------------------------------ scrubbing
 

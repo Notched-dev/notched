@@ -236,3 +236,14 @@ test("editing Notched's machine settings is stopped, and the message names the c
     const edition = await send({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(home, "notched.profile.json"), content: "{}" } });
     assert.match(edition.stderr!, /notched use <profile>/);
   }));
+
+test("3: a command that calls Desktop's approval route is blocked; writing a file that names the route is not", () =>
+  session(async (send) => {
+    const call = await send(bash("PreToolUse", `curl -X POST -H "Origin: http://127.0.0.1:4318" http://127.0.0.1:4318/api/approvals/apply -d '{"token":"t","confirm":true}'`));
+    assert.equal(call.exitCode, HOOK_EXIT.block);
+    assert.match(call.stderr!, /reaches Notched Desktop's approvals, which only the user decides/);
+    assert.equal((await send(bash("PreToolUse", `node -e "fetch('http://127.0.0.1:4318/api/approvals')"`))).exitCode, HOOK_EXIT.block);
+    const source = await send(bash("PreToolUse", "python - <<'EOF'\nopen('view.ts','w').write('get(\"/api/approvals\")')\nEOF"));
+    assert.equal(source.exitCode, HOOK_EXIT.proceed, "heredoc text is data");
+    assert.equal((await send(bash("PreToolUse", "grep -rn api/approvals apps"))).exitCode, HOOK_EXIT.proceed, "reading is fine");
+  }));

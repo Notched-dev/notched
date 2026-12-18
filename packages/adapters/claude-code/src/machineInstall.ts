@@ -23,7 +23,7 @@ function defaultRepoRoot(): string {
   return resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
 }
 /** What a new machine starts on: General at Standard. The version is the newest built-in one (see defaultEdition). */
-export const DEFAULT_EDITION = { profileId: "general", version: "1.0", intensityId: "standard" } as const;
+export const DEFAULT_EDITION = { profileId: "general", version: "1.1", intensityId: "standard" } as const;
 
 /**
  * The default Profile for a new machine: the newest built-in version of General, at Standard. A machine that

@@ -120,6 +120,27 @@ export class HostedProvider implements ModelProvider {
     };
   }
 
+  /**
+   * Yes/no questions answered by Jev on Notched Hosted (`POST /v1/decide`), for a signed-in user without their own Jev
+   * key. Answers are probabilities of yes. Throws HostedError: `unavailable` (503) means Hosted has no Jev right now,
+   * and the caller should ask a model instead.
+   */
+  async decide(input: { role: "triage" | "supervisor-look" | "evaluator"; state: unknown; questions: Record<string, string>; timeoutMs: number; signal?: AbortSignal }): Promise<{ probabilities: Record<string, number>; allowanceShare: number }> {
+    const { baseUrl, token } = await this.settings();
+    const timeoutMs = Math.min(input.timeoutMs, 30_000);
+    const response = await requestWithTimeout(this.fetchImpl, `${baseUrl}/decide`, { method: "POST", headers: this.headers(token, true), body: JSON.stringify({ role: input.role, state: input.state, questions: input.questions, timeoutMs }) }, input.timeoutMs, input.signal);
+    if (!response.ok) throw await readError(response);
+    const body: unknown = await response.json().catch(() => null);
+    if (!isRecord(body) || !isRecord(body.probabilities) || !isAllowance(body.allowance)) throw new Error("Notched Hosted returned an invalid decision.");
+    const probabilities: Record<string, number> = {};
+    for (const id of Object.keys(input.questions)) {
+      const value = body.probabilities[id];
+      if (typeof value !== "number" || !(value >= 0 && value <= 1)) throw new Error(`Notched Hosted gave no valid answer to question '${id}'.`);
+      probabilities[id] = value;
+    }
+    return { probabilities, allowanceShare: body.allowance.callShare };
+  }
+
   /** This period's use of the plan, for status, doctor and Desktop when they are shown. Throws HostedError on refusal. */
   async allowance(timeoutMs = 5_000): Promise<HostedAllowanceResponse> {
     const { baseUrl, token } = await this.settings();

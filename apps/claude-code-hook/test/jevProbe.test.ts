@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { SuperviseContext } from "@notched/adapter-claude-code";
 import type { jevDecisions } from "@notched/models";
+import { HostedError } from "@notched/models";
 import { createJevProbe, isMilestone, JEV_PROBE_RULE, newArea, OUTSIDE_TASK_RULE, type ProbeDecider } from "../src/jevProbe.js";
+
+const CHECKER = { step: "manage-run", jev: true, model: { kind: "fast" }, probes: ["task-drift", "outside-task"], screenClaims: false };
 
 function context(dir: string, overrides: Partial<SuperviseContext> = {}): SuperviseContext {
   return {
     event: "PostToolUse", projectRoot: dir, stateDir: join(dir, "state"), tool: "Bash", toolInput: {}, command: "npm test", events: [],
-    run: { runId: "run-1", requirements: [{ id: "codes", description: "Add discount codes to total()" }] } as never,
+    run: { runId: "run-1", requirements: [{ id: "codes", description: "Add discount codes to total()" }], setup: { quickCheck: CHECKER } } as never,
     ...overrides,
   };
 }
@@ -35,7 +38,7 @@ test("a confident 'off task' is a nudge, recorded as a receipt step; on task or 
     assert.equal(off.action, "nudge");
     assert.equal(off.action === "nudge" && off.rule, JEV_PROBE_RULE);
     assert.match(off.action === "nudge" ? off.message : "", /'codes'/);
-    for (const probability of [0.9, 0.5, 0.2]) {
+    for (const probability of [0.9, 0.5, 0.4]) {
       assert.deepEqual(await createJevProbe({ getEnvironment: withKey, decide: answering(probability) })(context(dir), { action: "allow" }), { action: "allow" });
     }
     const lines = readFileSync(join(dir, "state", "supervisor-model", "run-1.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
@@ -98,6 +101,42 @@ test("each probe rule nudges at most twice per run, then stops asking", async ()
     assert.deepEqual(results, ["nudge", "nudge", "allow", "allow"]);
     assert.equal(calls, 2, "no call once the rule has used its nudges");
     assert.equal(JEV_PROBE_RULE, "task-drift");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("signed in to Hosted with no Jev there: the probe asks the fast model instead, within the same tool call", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    let modelAsked = 0;
+    const decide = async () => { throw new HostedError(503, "unavailable", "Jev is not available on Notched Hosted."); };
+    const fallback: ProbeDecider = async () => { modelAsked++; return { probabilities: { on_task: 0 }, provider: "hosted", model: "fast", usage: { allowanceShare: 0.001 } }; };
+    const probe = createJevProbe({ getEnvironment: async () => ({ NOTCHED_HOSTED_TOKEN: "t" }), decide: decide as never, fallback });
+    const out = await probe(context(dir), { action: "allow" });
+    assert.equal(modelAsked, 1);
+    assert.equal(out.action, "nudge");
+    assert.match(out.action === "nudge" ? out.message : "", /quick model check/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Profile decides: no checker, no probe; only the probes it lists; jev: false asks its model kind, never Jev", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
+  try {
+    let jevCalls = 0;
+    const decide = (async () => { jevCalls++; return { probabilities: { on_task: 0.01 }, usage: {}, modelId: "jev" }; }) as never;
+    const none = await createJevProbe({ getEnvironment: withKey, decide })(context(dir, { run: { runId: "run-1", requirements: [{ id: "a", description: "b" }] } as never }), { action: "allow" });
+    assert.deepEqual(none, { action: "allow" });
+    const onlyFiles = { ...CHECKER, probes: ["outside-task"] };
+    await createJevProbe({ getEnvironment: withKey, decide })(context(dir, { run: { runId: "run-1", requirements: [{ id: "a", description: "b" }], setup: { quickCheck: onlyFiles } } as never }), { action: "allow" });
+    assert.equal(jevCalls, 0, "a check command is a drift milestone, but this Profile asks no drift question");
+    let modelCalls = 0;
+    const fallback: ProbeDecider = async () => { modelCalls++; return { probabilities: { on_task: 1 }, provider: "openrouter", model: "m", usage: {} }; };
+    await createJevProbe({ getEnvironment: withKey, decide, fallback })(context(dir, { run: { runId: "run-1", requirements: [{ id: "a", description: "b" }], setup: { quickCheck: { ...CHECKER, jev: false } } } as never }), { action: "allow" });
+    assert.equal(jevCalls, 0);
+    assert.equal(modelCalls, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

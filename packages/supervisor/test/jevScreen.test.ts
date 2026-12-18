@@ -42,7 +42,7 @@ test("Jev confirms confident PASS claims, escalates the rest, and asks about PAS
 
 test("Jev does not run without its key, on a shortened diff, or with no PASS claims; a failed call escalates everything", async () => {
   const decide: typeof jevDecisions = async () => { throw new Error("should not be called"); };
-  assert.equal((await screenClaimsWithJev(input, { projectRoot: ".", getEnvironment: async () => ({}), decide })).reason, "no Jev key");
+  assert.equal((await screenClaimsWithJev(input, { projectRoot: ".", getEnvironment: async () => ({}), decide })).reason, "no Jev key or Notched Hosted sign-in");
   assert.equal((await screenClaimsWithJev({ ...input, evidence: { ...input.evidence, diffTruncated: true } }, { projectRoot: ".", getEnvironment: withKey, decide })).reason, "the diff was shortened");
   assert.equal((await screenClaimsWithJev({ ...input, claims: [] }, { projectRoot: ".", getEnvironment: withKey, decide })).reason, "no PASS claims");
   const big = { ...input, evidence: { ...input.evidence, diff: "x".repeat(70_000) } };

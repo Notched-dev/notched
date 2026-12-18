@@ -1,3 +1,5 @@
+import { approvalRoutes } from "./approvalsView.js";
+import { projectNotesRoutes } from "./projectNotesView.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { CALLBACK_PATH, callbackPage, hostedAccountRoutes, hostedCallback } from "./hostedAccount.js";
 import type { AddressInfo } from "node:net";
@@ -217,7 +219,7 @@ function parseFeedbackInput(value: unknown): FeedbackInput {
   };
 }
 
-const SCREEN_ROUTES: ScreenRoutes[] = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes];
+const SCREEN_ROUTES: ScreenRoutes[] = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes];
 
 function screenHelpers(context: ServerContext): RouteHelpers {
   return {

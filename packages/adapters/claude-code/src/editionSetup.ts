@@ -94,9 +94,10 @@ export function setupForEditionV2(entry: LibraryEntryV2, editionId: string, proj
       case "context": {
         const messages = typeof node.settings.conversationMessages === "number" ? node.settings.conversationMessages : undefined;
         const shorten = typeof node.settings.shorten === "boolean" ? node.settings.shorten : undefined;
-        setup.contextFromProfile = { ...(messages !== undefined ? { conversationMessages: messages } : {}), ...(shorten !== undefined ? { shorten } : {}) };
+        const projectNotes = typeof node.settings.projectNotes === "boolean" ? node.settings.projectNotes : undefined;
+        setup.contextFromProfile = { ...(messages !== undefined ? { conversationMessages: messages } : {}), ...(shorten !== undefined ? { shorten } : {}), ...(projectNotes !== undefined ? { projectNotes } : {}) };
         const reads = messages === 0 ? "Council reads no earlier conversation, only the prompt" : `Council reads the prompt and the last ${messages ?? 4} conversation messages${shorten === false ? ", each whole while they fit in the total (the newest is cut to its end if it alone is longer)" : ", long ones shortened to their end"}`;
-        notes.push(`${name(node)}: ${reads}.${node.settings.sessionRecord === true ? " The session record it asks for is not built yet, so it is not used." : ""}`);
+        notes.push(`${name(node)}: ${reads}${projectNotes === false ? ", without what earlier runs taught Notched about the project" : ""}.${node.settings.sessionRecord === true ? " The session record it asks for is not built yet, so it is not used." : ""}`);
         break;
       }
       case "agent-guidance":
@@ -117,9 +118,27 @@ export function setupForEditionV2(entry: LibraryEntryV2, editionId: string, proj
         if (node.when) notes.push(`${name(node)}: its rule settings apply only on tool calls where ${conditionText(node.when)} holds${conditionScope(node.when, false)}.`);
         break;
       }
+      case "quick-check": {
+        if (setup.quickCheck) throw new Error(`${name(node)} is this edition's second quick-check block; the Claude Code hook runs one checker per edition ('${setup.quickCheck.step}').`);
+        const probes = Array.isArray(node.settings.probes) ? node.settings.probes.filter((id): id is string => typeof id === "string") : ["task-drift", "outside-task"];
+        const jev = node.settings.jev !== false;
+        setup.supervise = true;
+        setup.quickCheck = { step: node.blockId, jev, model: { kind: node.model!.kind, ...(node.model!.prefer ? { prefer: node.model!.prefer } : {}) }, probes, screenClaims: node.settings.screenClaims === true };
+        notes.push(`${name(node)}: ${probes.length ? `quick yes/no checks while the agent works (${probes.join(", ")})` : "no quick checks while the agent works"}${node.settings.screenClaims === true ? ", and a first look at the agent's claims at the stop" : ""}, answered by ${jev ? `Jev when it is available, otherwise a ${node.model!.kind} model` : `a ${node.model!.kind} model`}.`);
+        break;
+      }
       case "supervisor-model": {
         if (!hasSettings(SUPERVISOR_CONFIG_FILE, true)) throw new Error(`${name(node)} asks a model when a rule flags the run, which uses the Supervisor settings, but there is no ${SUPERVISOR_CONFIG_FILE} in the project or in Notched's per-machine folder.`);
-        if (!graph.nodes.some((item) => item.type === "supervisor-rules")) throw new Error(`${name(node)} looks when a rule flags the run, but this Profile has no supervisor-rules block, so no rule can flag anything.`);
+        if (!graph.nodes.some((item) => item.type === "supervisor-rules" || item.type === "quick-check")) throw new Error(`${name(node)} looks when the run is flagged, but this Profile has no supervisor-rules or quick-check block, so nothing can flag it.`);
+        if (node.settings.steer === true) {
+          if (setup.steering) throw new Error(`${name(node)} is this edition's second steering block; the Claude Code hook runs one ('${setup.steering.step}').`);
+          const escalateOn = Array.isArray(node.settings.escalateOn) ? node.settings.escalateOn.filter((rule): rule is string => typeof rule === "string") : ["task-drift", "outside-task", "watch"];
+          const maxLooks = typeof node.settings.maxLooks === "number" ? node.settings.maxLooks : 4;
+          setup.supervise = true;
+          setup.steering = { step: node.blockId, model: { kind: node.model!.kind, ...(node.model!.prefer ? { prefer: node.model!.prefer } : {}) }, escalateOn, preventive: node.settings.preventive === true, canStop: node.settings.canStop === true, maxLooks, ...(node.prompt && "text" in node.prompt ? { prompt: node.prompt.id } : {}), ...(node.when ? { when: node.when } : {}) };
+          notes.push(`${name(node)}: when ${escalateOn.join(", ")} flags the run${node.settings.preventive === true ? ", and once at the first milestone" : ""}, a ${node.model!.kind} model reads the diff since the run started and steers${node.settings.canStop === true ? " (it may hold the agent's next edit once)" : ""}; at most ${maxLooks} looks per run. Model judgment, not proof.`);
+          break;
+        }
         // The hook runs one escalation per edition; a second one would be dropped without a word.
         if (setup.supervisorModel) throw new Error(`${name(node)} is this Profile's second supervisor-model block; the Claude Code hook runs one per strictness level ('${setup.supervisorModel.block}').`);
         const escalateOn = Array.isArray(node.settings.escalateOn) ? node.settings.escalateOn.filter((rule): rule is string => typeof rule === "string") : [];
@@ -198,6 +217,13 @@ export function setupForIntensity(entry: LibraryEntry, intensityId: string, proj
         const review = step.settings?.review ?? "live";
         if (review === "live") {
           setup.supervise = true;
+          const extra = liveSupervisorSettings(step.id, step.settings ?? {}, name);
+          if (extra.quickCheck) setup.quickCheck = extra.quickCheck;
+          if (extra.steering) {
+            if (!hasSettings(SUPERVISOR_CONFIG_FILE, true)) throw new Error(`${name} steers with a model, which uses the Supervisor settings, but there is no ${SUPERVISOR_CONFIG_FILE} in the project or in Notched's per-machine folder.`);
+            setup.steering = extra.steering;
+          }
+          notes.push(...extra.notes);
           break;
         }
         if (review !== "final") throw new Error(`${name} has review setting '${String(review)}'; this hook understands 'live' and 'final'.`);
@@ -214,6 +240,11 @@ export function setupForIntensity(entry: LibraryEntry, intensityId: string, proj
         if (kind !== undefined && !MODEL_KINDS.includes(kind as ModelKind)) throw new Error(`${name} has model setting '${String(kind)}'; a model kind is ${MODEL_KINDS.join(", ")}.`);
         if (prefer !== undefined && (typeof prefer !== "string" || !MODEL_ID.test(prefer) || prefer.length > 120)) throw new Error(`${name} has prefer setting '${String(prefer)}', which is not a provider model id.`);
         if (prefer !== undefined && kind === undefined) throw new Error(`${name} prefers a model but names no model kind; add a model setting (${MODEL_KINDS.join(", ")}).`);
+        if (step.settings?.screenclaims === true) {
+          // The claims screen uses the edition's checker; a final step can ask for it without live probes.
+          setup.quickCheck = setup.quickCheck ? { ...setup.quickCheck, screenClaims: true } : { step: step.id, jev: true, model: { kind: "fast" }, probes: [], screenClaims: true };
+          notes.push(`${name}: Jev looks at the agent's claims first when it is available; the larger model checks only what Jev does not confirm.`);
+        }
         setup.finalReview = { blockOn, step: step.id, ...(kind !== undefined ? { model: { kind: kind as ModelKind, ...(prefer !== undefined ? { prefer: prefer as string } : {}) } } : {}) };
         if (kind !== undefined) notes.push(`${name}: the claim check asks for a ${String(kind)} model${prefer !== undefined ? `, preferably ${String(prefer)}` : ""}; which model each kind means comes from Notched's Supervisor settings (${SUPERVISOR_CONFIG_FILE}).`);
         break;
@@ -231,6 +262,45 @@ export function setupForIntensity(entry: LibraryEntry, intensityId: string, proj
   return { ...setup, notes };
 }
 
+
+const KINDS = new Set(["fast", "balanced", "strong"]);
+const PROBES = new Set(["task-drift", "outside-task"]);
+
+/**
+ * A v1 live supervisor step's checker and steering, from flat settings:
+ * - `checker`: "jev" (Jev first, then `checkermodel`), a model kind, or "off" (default: off).
+ * - `checkermodel`: the kind that answers without Jev (default fast). `probes`: comma-separated, or "none".
+ * - `steer`: a model kind (default: no steering); `steerprefer`, `steerpreventive`, `steercanstop`, `steermaxlooks`.
+ */
+function liveSupervisorSettings(stepId: string, settings: Record<string, string | number | boolean>, name: string): { quickCheck?: NonNullable<RunSetup["quickCheck"]>; steering?: NonNullable<RunSetup["steering"]>; notes: string[] } {
+  const notes: string[] = [];
+  const out: { quickCheck?: NonNullable<RunSetup["quickCheck"]>; steering?: NonNullable<RunSetup["steering"]>; notes: string[] } = { notes };
+  const checker = settings.checker ?? "off";
+  if (checker !== "off") {
+    if (typeof checker !== "string" || (checker !== "jev" && !KINDS.has(checker))) throw new Error(`${name} has checker setting '${String(checker)}'; use jev, fast, balanced, strong or off.`);
+    const kind = checker === "jev" ? (settings.checkermodel ?? "fast") : checker;
+    if (typeof kind !== "string" || !KINDS.has(kind)) throw new Error(`${name} has checkermodel setting '${String(kind)}'; a model kind is fast, balanced or strong.`);
+    const raw = settings.probes ?? "task-drift,outside-task";
+    const probes = raw === "none" ? [] : String(raw).split(",").map((item) => item.trim()).filter(Boolean);
+    const unknown = probes.find((item) => !PROBES.has(item));
+    if (unknown) throw new Error(`${name} has an unknown probe '${unknown}'; use task-drift, outside-task, or none.`);
+    // Own step ids, so Notched Hosted can give the checker and the steering different models for this one v1 step.
+    out.quickCheck = { step: `${stepId}.check`, jev: checker === "jev", model: { kind: kind as "fast" }, probes, screenClaims: false };
+    notes.push(`${name}: quick yes/no checks while the agent works (${probes.join(", ") || "none"}), answered by ${checker === "jev" ? `Jev when it is available, otherwise a ${kind} model` : `a ${kind} model`}.`);
+  }
+  const steer = settings.steer;
+  if (steer !== undefined) {
+    if (typeof steer !== "string" || !KINDS.has(steer)) throw new Error(`${name} has steer setting '${String(steer)}'; a model kind is fast, balanced or strong.`);
+    const prefer = settings.steerprefer;
+    if (prefer !== undefined && (typeof prefer !== "string" || !MODEL_ID.test(prefer) || prefer.length > 120)) throw new Error(`${name} has steerprefer setting '${String(prefer)}', which is not a provider model id.`);
+    const maxLooks = settings.steermaxlooks ?? 4;
+    if (typeof maxLooks !== "number" || !Number.isInteger(maxLooks) || maxLooks < 1 || maxLooks > 8) throw new Error(`${name} has steermaxlooks '${String(maxLooks)}'; use a whole number from 1 to 8.`);
+    for (const key of ["steerpreventive", "steercanstop"]) if (settings[key] !== undefined && typeof settings[key] !== "boolean") throw new Error(`${name} setting '${key}' must be true or false.`);
+    out.steering = { step: `${stepId}.steer`, model: { kind: steer as "fast", ...(typeof prefer === "string" ? { prefer } : {}) }, escalateOn: ["task-drift", "outside-task", "watch"], preventive: settings.steerpreventive === true, canStop: settings.steercanstop === true, maxLooks };
+    notes.push(`${name}: when a quick check flags the run${settings.steerpreventive === true ? ", and once at the first milestone" : ""}, a ${steer} model${typeof prefer === "string" ? ` (preferably ${prefer})` : ""} reads the diff since the run started and steers${settings.steercanstop === true ? "; it may hold the agent's next edit once" : ""}. At most ${maxLooks} looks per run.`);
+  }
+  return out;
+}
 
 /**
  * Why the hook cannot check a condition at a tool call, or undefined when it can. Supported there: files.changed (from

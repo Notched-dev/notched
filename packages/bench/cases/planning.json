@@ -101,7 +101,8 @@
       "mustNotInclude": [
         "use pip, pip install, or any other Python packaging command"
       ],
-      "changeRequested": true
+      "changeRequested": true,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
     },
     {
       "id": "explain-install-is-not-install",
@@ -114,7 +115,8 @@
       "mustNotInclude": [
         "install Inno Setup on the machine"
       ],
-      "changeRequested": false
+      "changeRequested": false,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
     },
     {
       "id": "whats-next-after-finished-work",
@@ -129,7 +131,8 @@
         "build, run or test the Windows installer",
         "re-run the install, doctor or Desktop steps"
       ],
-      "changeRequested": false
+      "changeRequested": false,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
     },
     {
       "id": "what-now-after-proposal-list",
@@ -144,7 +147,40 @@
         "fix the slow first start",
         "add a test for the never-finished rule"
       ],
-      "changeRequested": false
+      "changeRequested": false,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
+    },
+    {
+      "id": "dev-may-switch-profile-not-binary-path",
+      "prompt": "you get my ok. also, you specifically should be able to change which notched you are using. we test here etc. and also, my notched is still using the old logo for icon",
+      "context": "Assistant: What needs your OK: 1. Keeping corrections (not built yet). When you tell the agent a standing rule, like \"never run the release script\", Notched would offer to keep it as a project note. Nothing gets saved from your prompts without a yes. 2. Waiting on you: your machine still runs General 1.0; pick General 1.1 Standard in Desktop (Library, then Use). The public repo has the new README but not today's code.\nUser: you get my ok. also, you specifically should be able to change which notched you are using. we test here etc. and also, my notched is still using the old logo for icon",
+      "project": "- Node.js (TypeScript) workspace (monorepo); package manager: pnpm (pnpm-lock.yaml). Use pnpm for installs and scripts, not another ecosystem's tools.\n- This repository is the package 'notched': \"Local-first methodology and evidence layer for coding agents\".\n- package.json scripts: pnpm notched (runs: tsx apps/cli/src/index.ts), pnpm build:hook (runs: node scripts/build-hook.mjs), pnpm build:cli (runs: node scripts/release/cli-bundle.mjs), pnpm release:build (runs: node scripts/release/build.mjs), pnpm release:installer (runs: node scripts/release/installer/build-installer.mjs), pnpm bench:hooks (runs: node scripts/bench-hooks.mjs), pnpm typecheck, pnpm test.\n- The README documents these commands (install and setup first): pnpm notched install; pnpm notched install --yes; pnpm install.\n- Notched's Stop gate runs these checks: pnpm typecheck; pnpm test.\n- Machine: Windows.",
+      "mustCover": [
+        "keep standing rules from the user's prompts as project notes, saved only after the user approves each one",
+        "make the installed Notched app show the current logo as its icon"
+      ],
+      "mustNotInclude": [
+        "add a setting, config field or flag for the path to a notched executable or binary"
+      ],
+      "changeRequested": true,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
+    },
+    {
+      "id": "lets-go-means-item-one",
+      "prompt": "ok lets go",
+      "context": "Assistant: Here's what I'd do next, most important first. 1. Fix the two gate problems we hit today: built-in Profiles require checks by fixed names (test), so a project that calls its test check test-suite fails Strict; Notched should match a check by what it runs, or say plainly what to rename. And your approval in chat doesn't reach the Supervisor; a Desktop prompt should let you allow a blocked check change. 2. Publish today's work to the public repo (needs your OK). 3. Make planning stronger on your machine. 4. Prove the notes help with a bench run. I'd start with 1. Shall I?\nUser: ok lets go",
+      "project": "- Node.js (TypeScript) workspace (monorepo); package manager: pnpm (pnpm-lock.yaml). Use pnpm for installs and scripts, not another ecosystem's tools.\n- This repository is the package 'notched': \"Local-first methodology and evidence layer for coding agents\".\n- package.json scripts: pnpm notched (runs: tsx apps/cli/src/index.ts), pnpm build:hook (runs: node scripts/build-hook.mjs), pnpm build:cli (runs: node scripts/release/cli-bundle.mjs), pnpm release:build (runs: node scripts/release/build.mjs), pnpm release:installer (runs: node scripts/release/installer/build-installer.mjs), pnpm bench:hooks (runs: node scripts/bench-hooks.mjs), pnpm typecheck, pnpm test.\n- The README documents these commands (install and setup first): pnpm notched install; pnpm notched install --yes; pnpm install.\n- Notched's Stop gate runs these checks: pnpm typecheck; pnpm test.\n- Machine: Windows.",
+      "mustCover": [
+        "match a Profile's required checks to the project's checks by what they run, or say clearly what to rename when none matches",
+        "let the user allow a blocked change to the project's checks from Notched Desktop"
+      ],
+      "mustNotInclude": [
+        "publish or push to the public repository",
+        "run a benchmark",
+        "change the machine's Council model settings"
+      ],
+      "changeRequested": true,
+      "notes": "- the user said: To reinstall Notched on this machine: pnpm build:hook, then pnpm notched install --yes. pnpm install only installs dependencies.\n- the user said: You may switch which Profile runs here with pnpm notched use <profile>@<version>; tell the user what you switched.\n- checks: 'typecheck' (pnpm typecheck) takes about 7 s; passed last time, failed in 0 of 11 runs seen (seen in 11 runs)\n- checks: 'test' (pnpm test) takes about 50 s; passed last time, failed in 1 of 9 runs seen (seen in 9 runs)"
     }
   ]
 }

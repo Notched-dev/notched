@@ -139,10 +139,28 @@ Built: validation, hashing, the compiled graph, library listing (`packages/profi
   | Moment | Types |
   |---|---|
   | prompt | `triage`, `context`, `council`, `agent-guidance` |
-  | tool | `supervisor-rules`, `supervisor-model` |
+  | tool | `supervisor-rules`, `supervisor-model`, `quick-check` |
   | stop | `checks`, `evaluator`, `guard`, `gate` |
 
   Each type accepts only its own fields and settings; see `BlockSpec` in `profileV2.ts`. Supervisor rule ids: `notched-state`, `skip-verification`, `check-changed`, `repeat-without-change`, `test-disabled`, `edit-churn`, each `off`, `nudge`, `block`, `ask`, or `{ action, limit }`. `ask` stops the action with a message telling the agent to ask the user before continuing; Notched cannot ask the user itself, the agent must.
+- **The checker** (`quick-check`, tool, a model, no prompt; added 2026-12-18): quick yes/no questions while the agent
+  works and, optionally, a first look at its claims at the stop. `model` answers when Jev does not. Settings: `jev`
+  (default true: Jev first when its key or a Hosted sign-in is here), `probes` (`task-drift`: at milestones, is the
+  recent work still the task; `outside-task`: on the first edit in a new folder, is that file needed; default both, `[]`
+  for none), `screenClaims` (default false: Jev screens the PASS claims before the final review's model). A confident
+  no is a nudge (rule `task-drift` or `outside-task`); each nudges at most twice per run. One per edition.
+- **Steering** (`supervisor-model` with `settings.steer: true`; added 2026-12-18): when `escalateOn` flags the run
+  (default `task-drift`, `outside-task`, `watch`; live rule ids are allowed too), the block's model reads the to-dos,
+  recent tool calls and the diff since the run started, with the block's prompt as this Profile's method, and answers
+  fine (the flag is dropped), steer (a nudge) or stop. `canStop` (default false) lets stop hold the agent's next edit or
+  command once with the reason; `preventive` adds one look at the first milestone; `maxLooks` (1 to 8, default 4) caps
+  looks per run. It may leave up to three yes/no questions that the checker asks at later milestones (rule `watch`).
+  Without `steer`, a `supervisor-model` block keeps its older behaviour: advice added to the rule's message from the
+  recent tool calls only.
+- **v1 equivalents** (flat settings on a live `supervisor` step): `checker` (`jev`, a kind, or `off`), `checkermodel`,
+  `probes` (comma-separated or `none`), `steer` (a kind), `steerprefer`, `steerpreventive`, `steercanstop`,
+  `steermaxlooks`; on the final-review step, `screenclaims`. On Hosted the checker and steering run as steps
+  `<step>.check` and `<step>.steer`, so each can have its own model.
 - **Guards** (`guard`, stop, no model, no prompt): `checks` lists 1 to 12 distinct checks Notched runs itself, compared with the start of the run: `dependencies-unchanged`, `tests-not-removed`, `files-unchanged(<glob>)`, `no-new-files(<glob>)`. `settings.blocks`: `never` or `fail` (default `fail`). Arbitrary commands are deliberately not allowed. Globs match project-relative paths with forward slashes, as git reports them; a glob with `..`, a backslash, or a leading `./` or `/` is rejected, since it could never match. `tests-not-removed` counts a test file moved or renamed with the same contents as kept. A guard that cannot read the project answers UNKNOWN, never PASS.
 - **Prompts must be used:** a prompt that no block uses is rejected.
 - **Editions:** `onPrompt`, `onTool`, `onStop` are ordered lists of block ids or `{ "block", "when"?, "settings"? }` (at least one of the two).

@@ -1,4 +1,4 @@
-import { jevDecisions, loadProviderEnvironment, providerReady, type JevDecisionsResult, type ProviderEnvironment } from "@notched/models";
+import { jevAvailable, jevDecisions, loadProviderEnvironment, type JevDecisionsResult, type ProviderEnvironment } from "@notched/models";
 import type { SupervisorInput } from "./supervisor.js";
 
 /**
@@ -30,7 +30,7 @@ export interface JevScreenResult {
   /** Why Jev did not run or did not answer; the larger model then reviews every claim. */
   reason?: string;
   decisions: JevScreenDecision[];
-  call?: { model: string; inputTokens: number; outputTokens: number; durationMs: number };
+  call?: { model: string; inputTokens?: number; outputTokens?: number; allowanceShare?: number; via?: "hosted"; durationMs: number };
   confirmAt: number;
 }
 
@@ -49,7 +49,7 @@ export async function screenClaimsWithJev(input: SupervisorInput, options: JevSc
   const confirmAt = options.confirmAt ?? JEV_CONFIRM_AT;
   const none = (reason: string): JevScreenResult => ({ ran: false, reason, decisions: [], confirmAt });
   const env = await (options.getEnvironment ?? (() => loadProviderEnvironment(options.projectRoot)))().catch(() => undefined);
-  if (!env || !providerReady("jev", env)) return none("no Jev key");
+  if (!env || !jevAvailable(env)) return none("no Jev key or Notched Hosted sign-in");
   const requirements = new Map(input.requirements.map((item) => [item.id, item.description]));
   const targets = input.claims.filter((claim) => claim.status === "PASS" && requirements.has(claim.requirementId));
   if (targets.length === 0) return none("no PASS claims");
@@ -81,7 +81,7 @@ export async function screenClaimsWithJev(input: SupervisorInput, options: JevSc
   const started = clock();
   let answer: JevDecisionsResult;
   try {
-    answer = await (options.decide ?? jevDecisions)({ model: JEV_SCREEN_MODEL, state, questions, timeoutMs: options.timeoutMs ?? 15_000 }, { projectRoot: options.projectRoot, getEnvironment: async () => env });
+    answer = await (options.decide ?? jevDecisions)({ model: JEV_SCREEN_MODEL, state, questions, timeoutMs: options.timeoutMs ?? 15_000, role: "evaluator" }, { projectRoot: options.projectRoot, getEnvironment: async () => env });
   } catch (error) {
     return none(`Jev did not answer: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -91,7 +91,7 @@ export async function screenClaimsWithJev(input: SupervisorInput, options: JevSc
       const probability = answer.probabilities[ids[index]!]!;
       return { requirementId: claim.requirementId, probability, confirmed: probability >= confirmAt };
     }),
-    call: { model: answer.modelId, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens, durationMs: Math.max(0, clock() - started) },
+    call: { model: answer.modelId, ...answer.usage, ...(answer.via ? { via: answer.via } : {}), durationMs: Math.max(0, clock() - started) },
     confirmAt,
   };
 }

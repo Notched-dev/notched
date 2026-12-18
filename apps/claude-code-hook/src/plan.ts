@@ -1,3 +1,5 @@
+import { learnFromPrompt } from "./projectLearning.js";
+import { describeProjectNotes, readProjectNotes } from "@notched/home";
 import { isBackgroundNotice, readRecentConversation, writeCouncilRecord, type HookOptions, type PlanOutcome } from "@notched/adapter-claude-code";
 import type { StartBackgroundPlan } from "./backgroundPlanner.js";
 import { checkGrounding } from "./grounding.js";
@@ -17,6 +19,8 @@ export interface CouncilPlannerOptions {
   conversation?: boolean;
   /** Send facts about the project (package manager, scripts, the gate's checks, OS) to Council. Default true. */
   projectFacts?: boolean;
+  /** Send what earlier runs taught Notched about the project (machine-local notes) to Council. Default true, unless the Profile turns it off. */
+  projectNotes?: boolean;
   /** Show Council its recent to-dos the agent reported as not asked for (see planningMisses.ts). Default true. */
   learnFromReports?: boolean;
   /** Check Council's requirements against the user's message and drop ungrounded ones. Default true. */
@@ -155,7 +159,11 @@ ${conversation.text}`
     // ecosystem's tools. Names and commands only; see detectProjectFacts.
     const project = options.projectFacts === false ? undefined : detectProjectFacts(projectRoot);
     const misses = options.learnFromReports === false ? undefined : planningMissesText(await recentPlanningMisses(stateDir, { excludeRunId: run.runId }).catch(() => []));
-    const result = await council({ prompt, ...(context ? { context } : {}), ...(project ? { project } : {}), ...(misses ? { misses } : {}) }, projectRoot, { ...options.dependencies, config, ...(panel ? { panel } : {}) });
+    // What earlier runs taught Notched about this project (machine-local notes); a Profile can turn it off.
+    // Standing rules in the prompt become suggestions the user keeps or dismisses in Desktop; none reaches a model before that.
+    if (options.projectNotes !== false) await learnFromPrompt(projectRoot, run.runId, prompt);
+    const notes = options.projectNotes === false || run.setup?.contextFromProfile?.projectNotes === false ? undefined : describeProjectNotes(await readProjectNotes(projectRoot).catch(() => []), { kinds: ["correction", "check", "drift", "hotspot", "layout"] });
+    const result = await council({ prompt, ...(context ? { context } : {}), ...(project ? { project } : {}), ...(misses ? { misses } : {}), ...(notes ? { notes } : {}) }, projectRoot, { ...options.dependencies, config, ...(panel ? { panel } : {}) });
     // Check Council's requirements against what the user actually asked, and drop the ones it is not grounded in.
     // The quick model that can answer JSON (the first triage model that is not Jev, else a member), on any provider whose
     // key is here; with none, there is no grounding check and every requirement is kept.

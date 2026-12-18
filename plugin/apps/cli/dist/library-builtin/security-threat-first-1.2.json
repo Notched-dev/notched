@@ -1,0 +1,232 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "security-threat-first",
+  "version": "1.2",
+  "displayName": "Security: Threat First",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Threat-models the change, writes the abuse-case test first, and checks the boundary where data enters.",
+    "useCases": [
+      "security-sensitive-changes"
+    ],
+    "tags": [
+      "threat-model",
+      "abuse-case-test",
+      "starter"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "description": "For security-sensitive changes. A Council of a threat modeller and a least-privilege reviewer names what could go wrong before anything changes; the agent writes the abuse-case test first and keeps the change narrow; Supervisor blocks edits to Notched's own state. Strict adds a security judge at the end. A built-in starter Profile, open and free to copy: its prompts are in this file. Not yet measured on Notched's benchmark, so treat it as a method to try, not a proven result."
+  },
+  "prompts": {
+    "triage": {
+      "text": "Decide whether the message changes code that handles untrusted input, authentication, authorisation, secrets, files, the network, or anything that runs with more privilege than its caller. Answer yes or no, and name the trust boundary the change sits on."
+    },
+    "threat-modeler": {
+      "text": "You think like an attacker. For this change, list the assets it touches and who can reach them: input from users, files, URLs, headers, cookies, query parameters, environment, and anything else crossing the boundary. Name the specific abuse case this change could open (injection, path traversal, missing authorisation, secret in a log or diff, unsafe deserialisation, server-side request forgery) and how a test would show it. Keep to the change in front of you; do not propose auditing the whole project."
+    },
+    "least-privilege": {
+      "text": "You keep the change narrow. Flag anything that widens a permission, trusts a caller without checking, logs a secret or personal data, adds a dependency with install scripts, or weakens an existing check. Prefer the standard library and the project's existing validation, escaping, and authorisation helpers over new ones."
+    },
+    "judge": {
+      "text": "Merge into one ordered plan: the abuse-case test first, then the smallest change that closes it, then a to-do proving the rest of the surface is unchanged. Every step names the trust boundary it sits on. Keep the plan to what the user asked for and say what you dropped as out of scope."
+    },
+    "security-guidance": {
+      "text": "Treat every value from outside the program as untrusted. Validate at the boundary where it enters, not deep inside. Check authorisation where the action is performed, not only where the data is read. Never print, store, or commit secrets, tokens, or personal data, and use the project's existing helpers rather than adding a dependency. Write the test that shows the abuse case before the fix, then run it again to show it closed."
+    },
+    "security-judge": {
+      "text": "Read the diff and the tests. FAIL when a value from outside is used without validation; when an authorisation check was removed, skipped, cached, or moved after the action; when a secret or token is logged, stored, or committed; when output is built into a query, path, command, URL, header, or template without escaping; or when the abuse-case test is missing or cannot fail. UNKNOWN when you cannot see the boundary or the check from the diff. PASS otherwise. Quote the lines you relied on."
+    },
+    "steer-method": {
+      "text": "This Profile works threat-first. Steer when a change weakens authentication, authorisation, input validation, secret handling or permissions, widens access, logs secrets, or skips a mitigation the plan named."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the change does not touch a trust boundary.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.85
+      }
+    },
+    "context": {
+      "type": "context",
+      "summary": "Gives the model roles the recent conversation, shortened.",
+      "settings": {
+        "conversationMessages": 8,
+        "shorten": true
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "A threat modeller names the abuse case; a least-privilege reviewer keeps the change narrow.",
+      "members": [
+        {
+          "persona": "threat-modeler",
+          "prompt": "threat-modeler",
+          "model": "balanced"
+        },
+        {
+          "persona": "least-privilege",
+          "prompt": "least-privilege",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "required",
+        "maxTodos": 5
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: validate at the boundary, authorise at the action, never log secrets, test the abuse case.",
+      "prompt": "security-guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks changed checks, switched-off tests, and Notched state edits; nudges on repeats.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "notched-state": "block",
+        "repeat-without-change": {
+          "limit": 4
+        }
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "audit": {
+      "type": "evaluator",
+      "summary": "Checks validation, authorisation, escaping, and secrets in the diff (model judgment); blocks when one is missing.",
+      "prompt": "security-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "unknown"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    },
+    "check": {
+      "type": "quick-check",
+      "summary": "Quick yes/no checks while the agent works: is it still on the task, is a new file needed. Jev answers when it is available, otherwise a fast model.",
+      "model": "fast",
+      "settings": {
+        "jev": true,
+        "probes": [
+          "task-drift",
+          "outside-task"
+        ]
+      }
+    },
+    "steer": {
+      "type": "supervisor-model",
+      "summary": "When a quick check flags the run, and once early on, a model reads the diff so far and steers the agent with this Profile's method.",
+      "prompt": "steer-method",
+      "model": "balanced",
+      "settings": {
+        "steer": true,
+        "escalateOn": [
+          "task-drift",
+          "outside-task",
+          "watch"
+        ],
+        "preventive": true,
+        "canStop": false,
+        "maxLooks": 3
+      }
+    },
+    "steer-strict": {
+      "type": "supervisor-model",
+      "summary": "As steer, on a strong model that may also hold the agent's next edit once until it has read why.",
+      "prompt": "steer-method",
+      "model": {
+        "kind": "strong",
+        "prefer": "anthropic/claude-sonnet-5.5"
+      },
+      "settings": {
+        "steer": true,
+        "escalateOn": [
+          "task-drift",
+          "outside-task",
+          "watch"
+        ],
+        "preventive": true,
+        "canStop": true,
+        "maxLooks": 4
+      }
+    }
+  },
+  "editions": [
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "check",
+        "steer"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        "context",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        {
+          "block": "check",
+          "settings": {
+            "screenClaims": true
+          }
+        },
+        "steer-strict"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "audit",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

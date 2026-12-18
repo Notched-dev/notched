@@ -244,9 +244,9 @@ describe("Profile bench live runner: one isolated run with a stand-in Claude", (
     assert.equal(result.runs.length, 1);
     const run = result.runs[0]!;
     assert.equal(run.taskId, TASK);
-    assert.equal(run.edition, "notched/general-standard@1.0");
+    assert.equal(run.edition, "notched/general-standard@1.1");
     assert.equal(run.profileId, "general");
-    assert.equal(run.version, "1.0");
+    assert.equal(run.version, "1.1");
     assert.equal(run.intensityId, "standard");
     assert.equal(run.status, "COMPLETED");
     assert.equal(run.hiddenOracle, "PASS");
@@ -287,10 +287,10 @@ describe("Profile bench live runner: one isolated run with a stand-in Claude", (
     assert.equal(check.choice.state, "ok");
     if (check.choice.state === "ok") {
       assert.equal(check.choice.source, "machine-project");
-      assert.deepEqual({ ...check.choice.selection }, { profileId: "general", version: "1.0", intensityId: "standard" });
+      assert.deepEqual({ ...check.choice.selection }, { profileId: "general", version: "1.1", intensityId: "standard" });
       assert.ok(relInside(check.choice.where.replace(/^.*\(/, "").replace(/\)$/, ""), claude.notchedHome), "the choice file is in the scratch home");
     }
-    assert.ok(same(check.packagePath, join(fixture.root, "packages/profiles/library/general-1.0.json")));
+    assert.ok(same(check.packagePath, join(fixture.root, "packages/profiles/library/general-1.1.json")));
     const [hook] = fixture.observations("hook");
     assert.ok(hook, "the installed scratch hook was asked");
     assert.deepEqual(hook.argv, ["--check-editions"]);

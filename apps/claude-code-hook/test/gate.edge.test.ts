@@ -145,7 +145,7 @@ test("gate: a required check the project does not have is UNKNOWN (never PASS) e
   await withGate(pkg, {}, async (h) => {
     const outcome = await h.stop(1, await changed(h));
     assert.equal(outcome.verdict, "UNKNOWN");
-    assert.match(outcome.reasons.join("\n"), /requires the check\(s\) lint, which the project does not have/);
+    assert.match(outcome.reasons.join("\n"), /requires the check\(s\) lint, so the work could not be checked as this Profile asks: no check here runs lint \(the project's checks: 'unit'\); add one with the id 'lint'/);
     assert.doesNotMatch(outcome.reasons.join("\n"), /requires the check\(s\) unit/);
     const envelope = h.receipt(outcome);
     assert.equal(envelope.receipt.gate.verdict, "UNKNOWN");
@@ -154,6 +154,19 @@ test("gate: a required check the project does not have is UNKNOWN (never PASS) e
     assert.equal(required.result.required, true);
     assert.deepEqual(h.judged, [], "a missing required check means the checks did not pass, so checks.passed steps do not run");
     assert.ok(limitationTexts(envelope).some((item: string) => /Stop step 'afterpass' did not run: it runs only when the checks passed/.test(item)));
+  });
+});
+
+test("gate: a required 'test' is met by the project's only test-running check under another name, and the receipt says so", async () => {
+  const pkg = flowPackage("edge-required-role", ["checks"], { checks: { type: "checks", settings: { required: ["test"] } } });
+  await withGate(pkg, {}, async (h) => {
+    h.put("notched.config.json", JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "test-suite", command: ["node", "-e", "process.exit(0)", "test"], workingDirectory: ".", timeoutMs: 30000 }] }));
+    const outcome = await h.stop(1, await changed(h));
+    const envelope = h.receipt(outcome);
+    const required = evaluatorFor(h, envelope, "profile-checks");
+    assert.equal(required.result.status, "PASS");
+    assert.match(required.result.summary ?? JSON.stringify(required.result), /test \(the project's 'test-suite'\)/);
+    assert.ok(limitationTexts(envelope).some((item: string) => /required check 'test' was matched to the project's 'test-suite', which runs the tests/.test(item)));
   });
 });
 

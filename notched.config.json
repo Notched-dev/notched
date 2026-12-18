@@ -9,7 +9,7 @@
       "supportsRequirements": ["req-typecheck"]
     },
     {
-      "id": "test-suite",
+      "id": "test",
       "command": ["pnpm", "test"],
       "workingDirectory": ".",
       "timeoutMs": 180000,

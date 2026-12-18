@@ -1,0 +1,185 @@
+{
+  "schemaVersion": "notched.profile/1",
+  "id": "general",
+  "version": "1.1",
+  "displayName": "General",
+  "defaultIntensityId": "standard",
+  "metadata": {
+    "publisherId": "notched",
+    "description": "Your coding agent, planned, managed, and checked by Notched. Three fixed editions: Light runs your checks, Standard adds a Council whose to-dos guide the agent and a Supervisor that watches it, Strict holds the agent to every to-do and has Supervisor check its claims before it may finish. A built-in starting point, not a researched Official Profile.",
+    "summary": "For any kind of work: plan, watch, and check your agent's work.",
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "useCases": [
+      "general"
+    ],
+    "tags": [
+      "starting-point",
+      "any-language"
+    ]
+  },
+  "intensityVariants": [
+    {
+      "id": "light",
+      "label": "Light",
+      "steps": [
+        {
+          "id": "build",
+          "role": "builder",
+          "instruction": "The user's coding agent does the task as it normally would.",
+          "summary": "Your agent works as usual.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        },
+        {
+          "id": "verify-project-checks",
+          "role": "gate",
+          "instruction": "When the agent stops after changing files, run the project's configured checks and block the stop unless they pass.",
+          "summary": "Before the agent may finish, Notched runs your project's checks itself.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "steps": [
+        {
+          "id": "plan-requirements",
+          "role": "council",
+          "instruction": "Council (Cheap tier: Judge, Pragmatist, Visionary) turns each prompt that asks for a change into to-dos, after triage and a grounding check against the user's message. The to-dos guide the agent; the Gate does not block on them.",
+          "summary": "A small Council turns your request into to-dos that guide the agent.",
+          "mandatory": false,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ],
+          "settings": {
+            "requirements": "advisory"
+          }
+        },
+        {
+          "id": "build",
+          "role": "builder",
+          "instruction": "The user's coding agent does the task and reports its status for each to-do.",
+          "summary": "Your agent does the work and reports on each to-do.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        },
+        {
+          "id": "manage-run",
+          "role": "supervisor",
+          "instruction": "Supervisor watches every tool call with its live rules (Notched state, skipped verification, loops, disabled tests, edit churn). Quick yes/no checks (Jev when available, otherwise a fast model) ask at milestones whether the work is still the task, and on the first edit in a new folder whether that file is needed. When one flags the run, and once early on, a balanced model reads the diff so far and steers the agent.",
+          "summary": "Supervisor watches the agent, checks it is still on task, and steers it back when it drifts.",
+          "mandatory": false,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ],
+          "settings": {
+            "checker": "jev",
+            "checkermodel": "fast",
+            "probes": "task-drift,outside-task",
+            "steer": "balanced",
+            "steerpreventive": true,
+            "steercanstop": false,
+            "steermaxlooks": 3
+          }
+        },
+        {
+          "id": "verify-project-checks",
+          "role": "gate",
+          "instruction": "When the agent stops after changing files, run the project's configured checks and block the stop unless they pass.",
+          "summary": "Before the agent may finish, Notched runs your project's checks itself.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "steps": [
+        {
+          "id": "plan-requirements",
+          "role": "council",
+          "instruction": "Council (Cheap tier: Judge, Pragmatist, Visionary) turns each prompt that asks for a change into Task Requirements, after triage and a grounding check against the user's message. The Gate requires an accounted result for each.",
+          "summary": "A small Council turns your request into to-dos the agent must account for.",
+          "mandatory": false,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ],
+          "settings": {
+            "requirements": "required"
+          }
+        },
+        {
+          "id": "build",
+          "role": "builder",
+          "instruction": "The user's coding agent does the task and reports its status for every Task Requirement.",
+          "summary": "Your agent does the work and reports on each to-do.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        },
+        {
+          "id": "manage-run",
+          "role": "supervisor",
+          "instruction": "Supervisor watches every tool call with its live rules (Notched state, skipped verification, loops, disabled tests, edit churn). Quick yes/no checks (Jev when available, otherwise a fast model) ask at milestones whether the work is still the task, and on the first edit in a new folder whether that file is needed. When one flags the run, and once early on, a strong model (preferably Sonnet 5.5, the best steerer in Notched's quick-checks bench, 2026-12-18) reads the diff so far and steers; it may hold the agent's next edit once until it has read why.",
+          "summary": "Supervisor watches the agent, checks it is still on task, and can stop it to change course.",
+          "mandatory": false,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ],
+          "settings": {
+            "checker": "jev",
+            "checkermodel": "fast",
+            "probes": "task-drift,outside-task",
+            "steer": "strong",
+            "steerprefer": "anthropic/claude-sonnet-5.5",
+            "steerpreventive": true,
+            "steercanstop": true,
+            "steermaxlooks": 4
+          }
+        },
+        {
+          "id": "final-review",
+          "role": "supervisor",
+          "instruction": "When the agent stops, Supervisor reviews each PASS claim in its report against the evidence Notched has: the run diff, the checks Notched just ran, and the tool calls it saw. A claim the evidence contradicts, or does not support, blocks the stop. The review runs on a fast model, preferably DeepSeek V4.1 Flash, which caught every planted false claim firmly in Notched's research (2026-12-03); each machine decides what a fast model means if that one is not used. Jev looks at each claim first when it is available; the larger model checks only the claims Jev does not confirm.",
+          "summary": "Before the agent may finish, Supervisor checks its claims against what actually happened.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ],
+          "settings": {
+            "review": "final",
+            "block": "unverified",
+            "model": "fast",
+            "prefer": "deepseek/deepseek-v4.1-flash-1017",
+            "screenclaims": true
+          }
+        },
+        {
+          "id": "verify-project-checks",
+          "role": "gate",
+          "instruction": "When the agent stops, run the project's configured checks, read the requirement report and Supervisor's review, and block the stop unless the Gate passes.",
+          "summary": "Before the agent may finish, Notched runs your checks and holds it to its to-dos.",
+          "mandatory": true,
+          "requiredCapabilities": [
+            "agent.events.observe"
+          ]
+        }
+      ]
+    }
+  ]
+}

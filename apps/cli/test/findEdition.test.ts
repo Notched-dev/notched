@@ -24,9 +24,9 @@ test("--edition keeps the project's Profile; without that edition it is General,
   // A retired Profile the project still follows keeps it: switching strictness is not switching Profile.
   assert.deepEqual(editionInCurrentProfile(all, { profileId: "core", version: "1.0" }, "strict"), { arg: "notched/core-general-strict@1.0" });
   const noLight = editionInCurrentProfile(all, { profileId: "bugfix-proof-first", version: "1.1" }, "light")!;
-  assert.equal(noLight.arg, "notched/general-light@1.0");
+  assert.equal(noLight.arg, "notched/general-light@1.1");
   assert.match(noLight.note ?? "", /Bugfix: Proof First 1\.1 has no light edition \(it has Standard, Strict\), so this switches the project to General/);
-  assert.deepEqual(editionInCurrentProfile(all, undefined, "standard"), { arg: "notched/general-standard@1.0" }, "no choice yet: General");
+  assert.deepEqual(editionInCurrentProfile(all, undefined, "standard"), { arg: "notched/general-standard@1.1" }, "no choice yet: General");
   assert.match(editionInCurrentProfile(all, { profileId: "gone", version: "1.0" }, "strict")!.note ?? "", /is not in the library/);
   assert.equal(editionInCurrentProfile(all, { profileId: "bugfix-proof-first", version: "1.1" }, "quick"), undefined, "neither has it");
 });

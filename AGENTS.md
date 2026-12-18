@@ -29,10 +29,11 @@ Notched is a local-first methodology, supervision, and verification layer for ex
 
 - `pnpm -s inspect help` lists what you can look at; `pnpm -s inspect <topic>` prints, as JSON, what Notched
   Desktop shows: `home`, `runs`, `run <runId>`, `library`, `profile <id> <version> [level]`, `models <profileId>`,
-  `settings`, `connections`, `live`, `timings`. Add `--project <dir>` to look at another project.
+  `settings`, `connections`, `live`, `timings`, `notes`. Add `--project <dir>` to look at another project.
 - `pnpm -s inspect screen overview profile/core/1.1/strict` saves each Desktop screen as a PNG plus its visible text
   and console errors, from a hidden, separate window; read the PNG paths it prints to see the screens.
 - It is read-only and never shows keys, Profile instructions, prompt text or raw files. Do not work around that (for
   example by reading `~/.notched` package files or `.env*` directly) to get proprietary text.
+
 
 

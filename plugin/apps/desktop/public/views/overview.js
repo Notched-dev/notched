@@ -1,7 +1,7 @@
 // Overview: how Notched is working for you, across every project on this machine. Numbers come from the local
 // server (/api/home), which reads Notched's own records; nothing here is estimated.
 
-import { get } from "../lib/api.js";
+import { get, post } from "../lib/api.js";
 import { ago, empty, html, money, pageHead, plural, stat, toString, verdictPill } from "../lib/ui.js";
 
 const PERIODS = [
@@ -15,10 +15,27 @@ const SHOWN_ITEMS = 8;
 export async function render(root, ctx) {
   const requested = ctx.query.get("period");
   const period = PERIODS.some((item) => item.id === requested) ? requested : "7d";
-  const [home, connections] = await Promise.all([get(`/api/home?period=${encodeURIComponent(period)}`), get("/api/connections").catch(() => null)]);
+  const [home, connections, approvals] = await Promise.all([get(`/api/home?period=${encodeURIComponent(period)}`), get("/api/connections").catch(() => null), get("/api/approvals").catch(() => null)]);
   if (!ctx.isCurrent()) return;
-  root.innerHTML = toString(view(home, period, hookNote(connections), connections));
-  root.addEventListener("click", (event) => {
+  let asking;
+  const draw = () => { root.innerHTML = toString(html`${waiting(approvals, asking)}${view(home, period, hookNote(connections), connections)}`); };
+  draw();
+  root.addEventListener("click", async (event) => {
+    const decide = event.target.closest("[data-decide]");
+    if (decide) {
+      try {
+        const preview = await post("/api/approvals/preview", { id: decide.dataset.id, decision: decide.dataset.decide });
+        asking = { id: decide.dataset.id, decision: decide.dataset.decide, token: preview.token, change: preview.change };
+      } catch (error) { asking = { id: decide.dataset.id, error: error.message }; }
+      draw();
+      return;
+    }
+    if (event.target.closest("[data-confirm-decision]") && asking?.token) {
+      try { Object.assign(approvals, await post("/api/approvals/apply", { token: asking.token, confirm: true })); asking = undefined; } catch (error) { asking = { id: asking.id, error: error.message }; }
+      draw();
+      return;
+    }
+    if (event.target.closest("[data-cancel-decision]")) { asking = undefined; draw(); return; }
     const button = event.target.closest("[data-period]");
     if (button) ctx.navigate(`#/overview?period=${button.dataset.period}`);
   });
@@ -153,7 +170,7 @@ function where(home) {
               <div class="row">
                 <div>
                   <div class="row-title">${project.name}</div>
-                  <div class="row-sub"><span class="mono">${project.path}</span>${project.lastRunAt ? ` · ${ago(project.lastRunAt)}` : ""}</div>
+                  <div class="row-sub"><span class="mono">${project.path}</span>${project.lastRunAt ? ` · ${ago(project.lastRunAt)}` : ""} · <a href="#/notes?project=${encodeURIComponent(project.path)}">What Notched learned</a></div>
                 </div>
                 <div class="row-end">
                   ${project.editionName ? html`<span class="tag">${shortEdition(project.editionName)}</span>` : html`<span class="muted small">No Profile</span>`}
@@ -161,6 +178,29 @@ function where(home) {
                 </div>
               </div>`)}</div>`}
       </div>
+    </section>`;
+}
+
+/** Changes the Supervisor stopped that only the user may allow (which checks run). Shown first, since an agent is waiting. */
+function waiting(approvals, asking) {
+  if (!approvals || approvals.pending.length === 0) return "";
+  return html`
+    <section class="section">
+      <div class="section-head"><h2 class="section-title">Waiting for you</h2></div>
+      <div class="card"><div class="list">${approvals.pending.map((item) => html`
+        <div class="row">
+          <div>
+            <div class="row-title">The agent wants to change ${item.path}</div>
+            <div class="row-sub">${item.reason} · <span class="mono">${item.project}</span> · ${ago(item.requestedAt)}</div>
+          </div>
+          <div class="row-end">
+            ${asking && asking.id === item.id
+              ? asking.error
+                ? html`<span class="muted small">${asking.error}</span>`
+                : html`<span class="muted small">${asking.change}</span> <button class="btn small" data-confirm-decision>${asking.decision === "allow" ? "Allow" : "Deny"}</button> <button class="btn small ghost" data-cancel-decision>Back</button>`
+              : html`<button class="btn small" data-decide="allow" data-id="${item.id}">Allow once</button> <button class="btn small ghost" data-decide="deny" data-id="${item.id}">Deny</button>`}
+          </div>
+        </div>`)}</div></div>
     </section>`;
 }
 

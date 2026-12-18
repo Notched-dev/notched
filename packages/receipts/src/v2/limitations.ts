@@ -35,6 +35,7 @@ export const LIMITATION_CODES: readonly LimitationCode[] = [
   { code: "model-judgment", meaning: "A verdict in the receipt is a model's judgment over the evidence it was sent, not proof.", match: /^(Supervisor's final review is a model judgment|Profile evaluators are model judgment)/ },
   { code: "claims-unconfirmed", meaning: "The review could not confirm some PASS claims (not blocking in this Profile).", match: /^Supervisor could not confirm these PASS claims/ },
   { code: "non-blocking-result", meaning: "A step did not pass, but this Profile does not block on it.", match: /\(does not block in this (?:Profile|edition)\)$/ },
+  { code: "check-matched-by-role", meaning: "A check the Profile requires was matched to a project check with another id that does the same job (added 2026-12-18).", match: /^This Profile's required check '.+' was matched to the project's '.+'/ },
   { code: "step-skipped", meaning: "A stop step did not run because its condition did not hold.", match: /^Stop step '.+' did not run/ },
   { code: "shared-working-tree", meaning: "Other agents' changes during the run are in the same diff.", match: /^In a shared working tree/ },
   { code: "evidence-shortened", meaning: "A reviewer saw a shortened diff or check output.", match: /^The review saw a shortened/ },

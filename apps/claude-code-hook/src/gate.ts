@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { backgroundPlanLimitation, changedPathsBetween, readRequirementReport, reportPath, writeResearchCapture, type StopGateContext, type StopGateOutcome } from "@notched/adapter-claude-code";
-import { CHECK_CONFIG_FILE, resolveProjectChecks, type ProjectChecksResolution } from "@notched/checks";
+import { CHECK_CONFIG_FILE, matchRequiredChecks, resolveProjectChecks, type ProjectChecksResolution } from "@notched/checks";
 import type { AdapterDescriptor } from "@notched/contracts";
 import { completeLocalRun, evaluatePreflight, finalizeLocalRun, prepareLocalRun, type AfterChecks, type LocalRunReport, type PreparedLocalRun } from "@notched/core";
 import { receiptEnvelopeV2FromLocal, type NotCheckedReason } from "@notched/receipts";
@@ -12,6 +12,7 @@ import { conditionHolds, describeCondition, loadRunFlow, nodesAt, triageChangeRe
 import { label as guardLabel, runGuard } from "./guards.js";
 import { runEvaluator, type EvaluatorJudge } from "./evaluator.js";
 import { explainFailure, runFileChanges, type RunFileChanges } from "./attribution.js";
+import { learnFromChecks } from "./projectLearning.js";
 import { buildSupervisorInput, runFinalReview, type FinalReviewInput, type FinalReviewOutcome } from "./finalReview.js";
 import { councilSteps, localStep, messageCouncilSteps, supervisorLookSteps, type ModelStep } from "./modelSteps.js";
 
@@ -267,6 +268,7 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     const stopSteps: ModelStep[] = [];
     const afterChecks: AfterChecks = async (checkRuns) => {
       checkRunsSeen = checkRuns;
+      await learnFromChecks(context.projectRoot, context.run.runId, checkRuns);
       if (flow) {
         flowOutcome = await runStopFlow({
           steps: stopSteps,
@@ -294,6 +296,7 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
         blockOn: finalReview.blockOn,
         ...(context.run.setup?.profile ? { profileId: context.run.setup.profile.profileId, profileVersion: context.run.setup.profile.version } : {}),
         ...(finalReview.step ? { stepId: finalReview.step } : {}),
+        ...(context.run.setup?.quickCheck?.screenClaims && context.run.setup.quickCheck.jev ? { screenClaims: true } : {}),
         ...(finalReview.model ? { model: finalReview.model } : {}),
         requirements: declared,
         claims: reportRead.results.filter((result) => declared.some((item) => item.id === result.requirementId)),
@@ -537,18 +540,21 @@ async function runStopFlow(input: FlowStopInput): Promise<FlowStopOutcome> {
     }
     if (node.type === "checks") {
       const required = Array.isArray(node.settings.required) ? (node.settings.required as string[]) : [];
-      const ids = new Set(input.checkRuns.map((check) => check.checkId));
-      const missing = required.filter((id) => !ids.has(id));
+      // By id first; else the one check that does the same job (a 'test-suite' running `pnpm test` stands for 'test').
+      const match = matchRequiredChecks(required, input.checkRuns.map((check) => ({ id: check.checkId, argv: check.argv })));
+      const used = [...match.matched.values()];
+      const label = (id: string) => (match.matched.get(id) !== id ? `${id} (the project's '${match.matched.get(id)}')` : id);
       // The evidence is the checks' own output, already in the receipt.
-      const refs = input.checkRuns.filter((check) => required.includes(check.checkId)).map((check) => check.evidenceRef);
-      if (missing.length > 0) {
+      const refs = input.checkRuns.filter((check) => used.includes(check.checkId)).map((check) => check.evidenceRef);
+      for (const item of match.byRole) outcome.limitations.push(`This Profile's required check '${item.required}' was matched to the project's '${item.checkId}', which runs ${item.role === "test" ? "the tests" : `the ${item.role}`}.`);
+      if (match.missing.length > 0) {
         // A required check that does not exist has no clear outcome, which is what 'checks.failed' covers.
         state.checksPassed = false;
         state.checksFailed = true;
-        add(`profile-${node.blockId}`, "UNKNOWN", `This Profile requires the check(s) ${missing.join(", ")}, which the project does not have, so the work could not be checked as this Profile asks.`, true, refs);
+        add(`profile-${node.blockId}`, "UNKNOWN", `This Profile requires the check(s) ${match.missing.map((item) => item.required).join(", ")}, so the work could not be checked as this Profile asks: ${match.missing.map((item) => item.advice).join(" ")}`, true, refs);
       } else if (required.length > 0) {
-        const failing = required.filter((id) => input.checkRuns.find((check) => check.checkId === id)?.status !== "PASS");
-        add(`profile-${node.blockId}`, failing.length ? "FAIL" : "PASS", failing.length ? `Required check(s) did not pass: ${failing.join(", ")}.` : `Required check(s) passed: ${required.join(", ")}.`, true, refs);
+        const failing = required.filter((id) => input.checkRuns.find((check) => check.checkId === match.matched.get(id))?.status !== "PASS");
+        add(`profile-${node.blockId}`, failing.length ? "FAIL" : "PASS", failing.length ? `Required check(s) did not pass: ${failing.map(label).join(", ")}.` : `Required check(s) passed: ${required.map(label).join(", ")}.`, true, refs);
       }
       continue;
     }

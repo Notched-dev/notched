@@ -1,0 +1,245 @@
+{
+  "schemaVersion": "notched.profile/2",
+  "id": "refactor-behaviour-locked",
+  "version": "1.2",
+  "displayName": "Refactor: Behaviour Locked",
+  "metadata": {
+    "publisherId": "notched",
+    "summary": "Refactors in small steps with behaviour locked, planned by an architect and a conservative reviewer.",
+    "useCases": [
+      "refactoring"
+    ],
+    "tags": [
+      "behaviour-unchanged",
+      "small-steps",
+      "starter"
+    ],
+    "sector": "general",
+    "executionModes": [
+      "local"
+    ],
+    "description": "For refactoring. Behaviour is pinned before the structure changes; when a step breaks a test the agent undoes the step instead of editing the test. A judge reads the diff for changed behaviour: Standard reports it, Strict blocks it. Light only runs your project's checks, with no model and no key. A built-in starter Profile, open and free to copy: its prompts are in this file. Not yet measured on Notched's benchmark, so treat it as a method to try, not a proven result."
+  },
+  "prompts": {
+    "triage": {
+      "text": "Decide whether the message asks to change the structure of the code without changing what the software does. Answer yes or no, and name the behaviour that must stay the same."
+    },
+    "architect": {
+      "text": "Plan the refactor in small steps of one concept each: a rename, a move, an extraction, an inlining. Each step names the files it touches and the test or run that proves behaviour unchanged. No step mixes a structural change with a behaviour change. Order the steps so the code compiles and the tests pass after each one."
+    },
+    "conservative": {
+      "text": "Guard behaviour. Flag any step that changes a public interface, an error message a user sees, a data format, an import path another package depends on, or adds a dependency. Say specifically what could break for a caller, and add a to-do that proves it does not."
+    },
+    "judge": {
+      "text": "Merge into one ordered plan where every step leaves the tests passing. Keep the steps small enough to review on their own. Put any behaviour change the user did not ask for out of the plan and say that you dropped it."
+    },
+    "guidance": {
+      "text": "Change structure only. Do not change behaviour, public interfaces, error text, or output formats, and add no dependencies, unless the user asked. Run the tests after each step; if one fails, undo that step before continuing rather than editing the test. If a behaviour change turns out to be needed, stop and ask."
+    },
+    "behaviour-judge": {
+      "text": "Read the diff against the stated goal. FAIL when observable behaviour, a public interface, error text, or an output format changed without being asked for, or when a test was weakened to keep it passing. UNKNOWN when the diff does not show enough to tell. PASS otherwise. Quote the lines that decided it."
+    },
+    "steer-method": {
+      "text": "This Profile refactors with behaviour locked: what the code does must not change. Steer when tests, public interfaces or outputs change, or when the refactor grows into a rewrite of code the task does not name."
+    }
+  },
+  "blocks": {
+    "triage": {
+      "type": "triage",
+      "summary": "Skips planning when the message asks for no structural change.",
+      "prompt": "triage",
+      "model": "fast",
+      "settings": {
+        "threshold": 0.8
+      }
+    },
+    "plan": {
+      "type": "council",
+      "summary": "An architect plans small steps; a conservative reviewer guards behaviour.",
+      "members": [
+        {
+          "persona": "architect",
+          "prompt": "architect",
+          "model": "balanced"
+        },
+        {
+          "persona": "conservative",
+          "prompt": "conservative",
+          "model": "balanced"
+        }
+      ],
+      "judge": {
+        "prompt": "judge",
+        "model": "strong"
+      },
+      "settings": {
+        "requirements": "guidance"
+      }
+    },
+    "guide": {
+      "type": "agent-guidance",
+      "summary": "Tells the agent: structure only, tests after each step, undo instead of editing tests.",
+      "prompt": "guidance"
+    },
+    "watch": {
+      "type": "supervisor-rules",
+      "summary": "Blocks switched-off tests and changed checks; nudges on edit churn.",
+      "rules": {
+        "test-disabled": "block",
+        "check-changed": "block",
+        "edit-churn": "nudge"
+      }
+    },
+    "checks": {
+      "type": "checks",
+      "summary": "Your tests must pass.",
+      "settings": {
+        "required": [
+          "test"
+        ]
+      }
+    },
+    "behaviour-report": {
+      "type": "evaluator",
+      "summary": "Looks for behaviour or interface changes (model judgment); reports only.",
+      "prompt": "behaviour-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "never"
+      }
+    },
+    "behaviour-block": {
+      "type": "evaluator",
+      "summary": "Looks for behaviour or interface changes (model judgment); blocks on a change.",
+      "prompt": "behaviour-judge",
+      "model": "strong",
+      "settings": {
+        "blocks": "fail"
+      }
+    },
+    "gate": {
+      "type": "gate"
+    },
+    "check": {
+      "type": "quick-check",
+      "summary": "Quick yes/no checks while the agent works: is it still on the task, is a new file needed. Jev answers when it is available, otherwise a fast model.",
+      "model": "fast",
+      "settings": {
+        "jev": true,
+        "probes": [
+          "task-drift",
+          "outside-task"
+        ]
+      }
+    },
+    "steer": {
+      "type": "supervisor-model",
+      "summary": "When a quick check flags the run, and once early on, a model reads the diff so far and steers the agent with this Profile's method.",
+      "prompt": "steer-method",
+      "model": "balanced",
+      "settings": {
+        "steer": true,
+        "escalateOn": [
+          "task-drift",
+          "outside-task",
+          "watch"
+        ],
+        "preventive": true,
+        "canStop": false,
+        "maxLooks": 3
+      }
+    },
+    "steer-strict": {
+      "type": "supervisor-model",
+      "summary": "As steer, on a strong model that may also hold the agent's next edit once until it has read why.",
+      "prompt": "steer-method",
+      "model": {
+        "kind": "strong",
+        "prefer": "anthropic/claude-sonnet-5.5"
+      },
+      "settings": {
+        "steer": true,
+        "escalateOn": [
+          "task-drift",
+          "outside-task",
+          "watch"
+        ],
+        "preventive": true,
+        "canStop": true,
+        "maxLooks": 4
+      }
+    }
+  },
+  "editions": [
+    {
+      "id": "light",
+      "label": "Light",
+      "onPrompt": [],
+      "onTool": [
+        "watch",
+        "check",
+        "steer"
+      ],
+      "onStop": [
+        "checks",
+        "gate"
+      ]
+    },
+    {
+      "id": "standard",
+      "label": "Standard",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        "check",
+        "steer"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "behaviour-report",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    },
+    {
+      "id": "strict",
+      "label": "Strict",
+      "onPrompt": [
+        "triage",
+        {
+          "block": "plan",
+          "when": "triage.changeRequested"
+        },
+        "guide"
+      ],
+      "onTool": [
+        "watch",
+        {
+          "block": "check",
+          "settings": {
+            "screenClaims": true
+          }
+        },
+        "steer-strict"
+      ],
+      "onStop": [
+        "checks",
+        {
+          "block": "behaviour-block",
+          "when": "checks.passed"
+        },
+        "gate"
+      ]
+    }
+  ],
+  "defaultEditionId": "standard"
+}

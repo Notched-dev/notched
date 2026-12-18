@@ -6,7 +6,7 @@ import test from "node:test";
 import { diagnose, modelKindsLine, outboundData } from "../src/doctor.js";
 import { applyInstall, planInstall } from "@notched/adapter-claude-code";
 
-const FIXTURE_HOOK = `process.stdin.resume(); process.stdin.on("end", () => console.log(JSON.stringify({ schema: "notched.hook-edition-check/1", projectRoot: "", editions: [["general", "1.0"], ["core", "1.0"], ["core", "1.1"]].flatMap(([profileId, version]) => ["light", "standard", "strict"].map((editionId) => ({ profileId, version, editionId, runs: true, notes: [] }))) })));\n`;
+const FIXTURE_HOOK = `process.stdin.resume(); process.stdin.on("end", () => console.log(JSON.stringify({ schema: "notched.hook-edition-check/1", projectRoot: "", editions: [["general", "1.0"], ["general", "1.1"], ["core", "1.0"], ["core", "1.1"]].flatMap(([profileId, version]) => ["light", "standard", "strict"].map((editionId) => ({ profileId, version, editionId, runs: true, notes: [] }))) })));\n`;
 
 function scratch(t: { after: (fn: () => void) => void }) {
   const root = mkdtempSync(join(tmpdir(), "notched-doctor-"));

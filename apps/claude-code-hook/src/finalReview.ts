@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { changedPathsBetween, diffBetween, safeFileName, type HookEventRecord, type PlannedRequirement, type ReportedResult } from "@notched/adapter-claude-code";
+import { changedPathsBetween, describeSymbolChanges, diffBetween, safeFileName, symbolChanges, type HookEventRecord, type PlannedRequirement, type ReportedResult } from "@notched/adapter-claude-code";
 import type { CheckRunResult } from "@notched/checks";
 import type { LocalRunReport } from "@notched/core";
 import { loadSupervisorConfig, screenClaimsWithJev, superviseRun, supervisorModelFor, withoutConfirmed, type JevScreenResult, type ModelKind, type SupervisorDependencies, type SupervisorFinding, type SupervisorInput, type SupervisorResult } from "@notched/supervisor";
@@ -37,6 +37,8 @@ export interface FinalReviewInput {
   blockOn: "contradicted" | "unverified";
   /** The running Profile, whose own model settings (if any) go over the machine's. */
   profileId?: string;
+  /** Whether the Profile's checker looks at the claims first (its quick-check `screenClaims`, with Jev). */
+  screenClaims?: boolean;
   /** The running Profile's exact MAJOR.MINOR version and the review step's id: with `profileId`, what Notched Hosted needs to pick the Profile's model. */
   profileVersion?: string;
   stepId?: string;
@@ -73,7 +75,7 @@ export interface FinalReviewOutcome extends Required<Pick<LocalRunReport, "evalu
 export async function runFinalReview(input: FinalReviewInput): Promise<FinalReviewOutcome> {
   const review = input.review ?? superviseRun;
   const supervisorInput = await buildSupervisorInput(input);
-  const jevScreen = input.jev ?? (input.review ? false : screenClaimsWithJev);
+  const jevScreen = input.jev ?? (input.review || input.screenClaims !== true ? false : screenClaimsWithJev);
   const jev: JevScreenResult | undefined = jevScreen
     ? await jevScreen(supervisorInput, { projectRoot: input.projectRoot, probes: Object.fromEntries(input.requirements.flatMap((item) => (item.probe ? [[item.id, item.probe]] : []))), ...(input.dependencies?.getEnvironment ? { getEnvironment: input.dependencies.getEnvironment } : {}) }).catch((error) => ({ ran: false, reason: error instanceof Error ? error.message : String(error), decisions: [], confirmAt: 0 }))
     : undefined;
@@ -203,7 +205,7 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
 function reviewCalls(result: SupervisorResult, jev?: JevScreenResult): { answered: boolean; calls: ModelCallUsage[] } {
   return {
     answered: result.status === "OK",
-    calls: [...(jev?.call ? [{ provider: "jev", model: jev.call.model, inputTokens: jev.call.inputTokens, outputTokens: jev.call.outputTokens, durationMs: jev.call.durationMs }] : []), ...result.calls.map((call) => ({
+    calls: [...(jev?.call ? [{ provider: jev.call.via === "hosted" ? "hosted" : "jev", model: jev.call.model, ...(jev.call.inputTokens !== undefined ? { inputTokens: jev.call.inputTokens } : {}), ...(jev.call.outputTokens !== undefined ? { outputTokens: jev.call.outputTokens } : {}), ...(jev.call.allowanceShare !== undefined ? { allowanceShare: jev.call.allowanceShare } : {}), durationMs: jev.call.durationMs }] : []), ...result.calls.map((call) => ({
       provider: call.providerId,
       model: call.answeredModelId || call.configuredModelId,
       ...(call.inputTokens !== undefined ? { inputTokens: call.inputTokens } : {}),
@@ -220,6 +222,7 @@ export async function buildSupervisorInput(input: Pick<FinalReviewInput, "projec
   const { atStart, atStop } = input.workingTree;
   const changed = atStart && atStop ? await changedPathsBetween(input.projectRoot, atStart, atStop) : undefined;
   const diff = atStart && atStop ? await diffBetween(input.projectRoot, atStart, atStop, MAX_DIFF_CHARS) : undefined;
+  const symbols = atStart && atStop ? await symbolChanges(input.projectRoot, atStart, atStop).catch(() => undefined) : undefined;
   const editedPaths = [...new Set(input.events.filter((event) => event.event === "PostToolUse" && event.path).map((event) => event.path!))];
   const checks = await Promise.all(
     input.checkRuns.map(async (run) => ({
@@ -243,6 +246,7 @@ export async function buildSupervisorInput(input: Pick<FinalReviewInput, "projec
         // Failed calls too (a failing test run is evidence), marked as failed in the command text the reviewer sees.
         .filter((event) => (event.event === "PostToolUse" || event.event === "PostToolUseFailure") && event.tool)
         .map((event) => ({ tool: event.tool!, ...(event.path ? { path: event.path } : {}), ...(event.command ? { command: event.event === "PostToolUseFailure" ? `${event.command} (failed)` : event.command } : {}) })),
+      ...(symbols?.length ? { symbols: symbols.map((item) => describeSymbolChanges([item]).slice(0, 600)) } : {}),
     },
   };
 }

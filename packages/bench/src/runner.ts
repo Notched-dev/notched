@@ -108,7 +108,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
       if (result.inputFitting && result.inputFitting.charactersOmitted > 0) notes.push(`inputFit: ${result.inputFitting.charactersOmitted} characters omitted; ${result.inputFitting.conversationMessagesDropped} older context messages dropped; ${result.inputFitting.promptBlocksShortened} prompt blocks shortened.`);
     } else if (file.suite === "planning") {
       const c = raw as PlanningCase; expected = "requirements cover rubric";
-      const result = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}), ...(c.project !== undefined ? { project: c.project } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
+      const result = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}), ...(c.project !== undefined ? { project: c.project } : {}), ...(c.notes !== undefined && selected.projectNotes !== "off" ? { notes: c.notes } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
       modelId = result.members[0]?.model; caseUsage = { inputTokens: result.totals.inputTokens, outputTokens: result.totals.outputTokens, ...(result.totals.costUsd !== undefined ? { costUsd: result.totals.costUsd } : {}), durationMs: result.totals.durationMs };
       let requirements = result.requirements;
       if (selected.grounding === "on" && dependencies.grounding && result.status === "OK") {

@@ -1,5 +1,6 @@
 import { loadProviderEnvironment } from "./env.js";
 import { providerError, requestWithTimeout } from "./openrouter.js";
+import { HostedProvider } from "./hosted.js";
 import type { ModelCallInput, ModelCallResult, ModelProvider, ProviderEnvironment } from "./types.js";
 
 export interface JevOptions {
@@ -49,12 +50,17 @@ export interface JevDecisionsInput {
   questions: Record<string, string>;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** What the questions are for, when they go through Notched Hosted (its metering role). Default supervisor-look. */
+  role?: "triage" | "supervisor-look" | "evaluator";
 }
 
 export interface JevDecisionsResult {
   /** Question id → probability of yes, from 0 to 1. */
   probabilities: Record<string, number>;
-  usage: { inputTokens: number; outputTokens: number };
+  /** Tokens with the user's own Jev key; Hosted reports only the call's share of the plan's allowance. */
+  usage: { inputTokens?: number; outputTokens?: number; allowanceShare?: number };
+  /** "hosted" when Notched Hosted's Jev answered (no Jev key of the user's own). */
+  via?: "hosted";
   /** The versioned model that answered (System One may answer an alias with a newer version). */
   modelId: string;
 }
@@ -63,10 +69,21 @@ export interface JevDecisionsResult {
  * Several yes/no questions about one state in a single System One call (its `questions` map; each answer is a Noul
  * probability). The questions are independent; System One bills input tokens only, so sharing the state is cheap.
  */
+/** Whether Jev can answer here: the user's own Jev key, or a Notched Hosted sign-in (Hosted may still say it has none). */
+export function jevAvailable(env: ProviderEnvironment): boolean {
+  return Boolean(env.JEV_API_KEY) || Boolean(env.NOTCHED_HOSTED_TOKEN);
+}
+
 export async function jevDecisions(input: JevDecisionsInput, options: JevOptions = {}): Promise<JevDecisionsResult> {
   const ids = Object.keys(input.questions);
   if (ids.length === 0) throw new Error("Jev needs at least one question.");
   const env = await (options.getEnvironment?.() ?? loadProviderEnvironment(options.projectRoot));
+  if (!env.JEV_API_KEY && env.NOTCHED_HOSTED_TOKEN) {
+    // Signed in to Notched Hosted without a Jev key of one's own: Hosted's Jev answers, from the plan's allowance.
+    const hosted = new HostedProvider({ ...(options.projectRoot ? { projectRoot: options.projectRoot } : {}), getEnvironment: async () => env, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const answer = await hosted.decide({ role: input.role ?? "supervisor-look", state: input.state, questions: input.questions, timeoutMs: input.timeoutMs, ...(input.signal ? { signal: input.signal } : {}) });
+    return { probabilities: answer.probabilities, usage: { allowanceShare: answer.allowanceShare }, modelId: "jev (Notched Hosted)", via: "hosted" };
+  }
   if (!env.JEV_API_KEY) throw new Error("JEV_API_KEY is not configured.");
   const baseUrl = validateBaseUrl(env.JEV_BASE_URL ?? "https://api.typesafe.ai");
   const questions = Object.fromEntries(ids.map((id) => [id, { type: "noul", instructions: input.questions[id] }]));

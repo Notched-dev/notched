@@ -26,6 +26,7 @@ const SAMPLES: Record<string, string> = {
   "model-judgment": "Profile evaluators are model judgment over the evidence Notched sent; they cannot establish that the work is correct.",
   "claims-unconfirmed": "Supervisor could not confirm these PASS claims from the evidence (not blocking in this Profile): req-a.",
   "non-blocking-result": "Docs judge found a typo. (does not block in this Profile)",
+  "check-matched-by-role": "This Profile's required check 'test' was matched to the project's 'test-suite', which runs the tests.",
   "step-skipped": "Stop step 'judge' did not run: it runs only when the checks passed.",
   "shared-working-tree": "In a shared working tree, other agents' changes during the run are in the same diff.",
   "evidence-shortened": "The review saw a shortened diff (60000 of 90000 characters).",
