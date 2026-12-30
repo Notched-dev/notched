@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { HOOK_EXIT, RunStore, runHook, type HookOptions } from "@notched/adapter
 import { assertStoredReceipt, limitationTexts } from "./storedReceipt.js";
 import { createCoreStopGate } from "../src/gate.js";
 import { writeEndingReceipt } from "../src/endingReceipt.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 function project(withChecks = false): string {
   const dir = mkdtempSync(join(tmpdir(), "notched-receipt-every-run-"));
@@ -126,7 +126,7 @@ test("a new prompt superseding a run: a not-checked receipt with reason supersed
 test("a gated run also records its outcome and stays verifiable", async () => {
   const dir = project(true);
   try {
-    execFileSync("git", ["init", "-q"], { cwd: dir });
+    initRepo(dir);
     const options = { ...session(dir) };
     const runId = (await runHook(prompt(dir), options)).record!.runId!;
     writeFileSync(join(dir, "made-by-bash.txt"), "changed");

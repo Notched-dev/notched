@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, extname, join, relative, resolve } from "node:path";
 import { readFile, stat } from "node:fs/promises";
 import { markObserved } from "./brand.js";
 import { DEFAULT_OUTPUT_LIMIT, type ProjectCheck } from "./config.js";
+import { setupProblem } from "./detect.js";
 
 export type CheckStatus = "PASS" | "FAIL" | "UNKNOWN";
 export interface CheckRunResult {
@@ -29,6 +30,9 @@ export interface CheckRunResult {
  * own state excluded), with the same command, folder, Node version and platform, is not run again: its earlier
  * PASS and log are reused. Only PASS is reused; a failure always runs again. What git does not see (installed
  * dependencies, the environment, services) is not part of the tree, so a change there alone is not noticed.
+ *
+ * It also makes stops in one project take turns: two sessions running the same tests at once slow each other into their
+ * time limits. A check waits while another stop runs one, and then reuses its pass when the working tree is the same.
  */
 export interface CheckReuse {
   /** The working-tree fingerprint (workingTreeFingerprint in the Claude Code adapter), e.g. `git-tree:<hash>`. */
@@ -65,28 +69,95 @@ export async function runProjectChecks(projectRoot: string, checks: ProjectCheck
   await mkdir(outputDir, { recursive: true });
   const results: CheckRunResult[] = [];
   const deadline = options.totalTimeoutMs === undefined ? undefined : Date.now() + options.totalTimeoutMs;
-  const passes = options.reuse ? await readPasses(options.reuse.store) : undefined;
-  for (const check of checks) {
-    const key = options.reuse ? reuseKey(root, options.reuse.tree, check) : undefined;
-    const earlier = key && passes ? await reusable(root, passes.find((entry) => entry.key === key)) : undefined;
-    if (earlier && options.reuse) {
-      results.push(reusedResult(check, earlier, options.reuse.tree));
+  let waited = false;
+  for (const [index, check] of checks.entries()) {
+    const reuse = options.reuse;
+    const key = reuse ? reuseKey(root, reuse.tree, check) : undefined;
+    const findPass = async () => (reuse && key ? reusable(root, (await readPasses(reuse.store)).filter((entry) => entry.key === key).at(-1)) : undefined);
+    // Waiting may only use time that this check and the ones after it cannot need themselves.
+    const needed = checks.slice(index).reduce((sum, item) => sum + item.timeoutMs, 0);
+    const turn = reuse ? await takeTurn(`${reuse.store}.lock`, deadline === undefined ? Date.now() + check.timeoutMs : deadline - needed, findPass) : undefined;
+    waited ||= turn?.waited ?? false;
+    if (reuse && turn?.pass) {
+      results.push(reusedResult(check, turn.pass, reuse.tree));
       continue;
     }
-    const remaining = deadline === undefined ? undefined : deadline - Date.now();
-    if (remaining !== undefined && remaining <= 0) {
-      results.push(await notRun(outputDir, check));
-      continue;
-    }
-    const limited = remaining !== undefined && remaining < check.timeoutMs;
-    const result = await runOne(root, outputDir, limited ? { ...check, timeoutMs: remaining } : check, outputLimit, limited);
-    results.push(result);
-    if (key && passes && result.status === "PASS" && result.exitCode === 0) {
-      passes.push({ key, run: runId, evidenceRef: result.evidenceRef, evidenceSha256: result.evidenceSha256, exitCode: 0, outputTruncated: result.outputTruncated, at: new Date().toISOString() });
+    try {
+      const remaining = deadline === undefined ? undefined : deadline - Date.now();
+      if (remaining !== undefined && remaining <= 0) {
+        results.push(await notRun(outputDir, check));
+        continue;
+      }
+      const limited = remaining !== undefined && remaining < check.timeoutMs;
+      const result = await runOne(root, outputDir, limited ? { ...check, timeoutMs: remaining } : check, outputLimit, limited);
+      results.push(result);
+      // After a wait the files may no longer be the tree the fingerprint names, so that pass is not remembered.
+      if (reuse && key && !waited && result.status === "PASS" && result.exitCode === 0) {
+        await rememberPass(reuse.store, { key, run: runId, evidenceRef: result.evidenceRef, evidenceSha256: result.evidenceSha256, exitCode: 0, outputTruncated: result.outputTruncated, at: new Date().toISOString() });
+      }
+    } finally {
+      await turn?.release?.();
     }
   }
-  if (options.reuse && passes) await writePasses(options.reuse.store, passes);
   return results;
+}
+
+/** A lock older than this is left over: no stop runs checks for so long. */
+const LOCK_STALE_MS = 15 * 60_000;
+const LOCK_POLL_MS = 250;
+
+/**
+ * Waits for this project's turn to run a check, until `until`. Ends early with a pass another stop left meanwhile. When
+ * the time to wait is over, or the lock cannot be used, it returns without a lock and the check runs anyway: taking
+ * turns is a courtesy, never a reason not to check.
+ */
+async function takeTurn(lock: string, until: number, findPass: () => Promise<ReuseEntry | undefined>): Promise<{ waited: boolean; pass?: ReuseEntry; release?: () => Promise<void> }> {
+  const mine = JSON.stringify({ pid: process.pid, token: randomUUID(), at: Date.now() });
+  await mkdir(dirname(lock), { recursive: true }).catch(() => undefined);
+  let waited = false;
+  let refused = 0;
+  for (;;) {
+    let pass = await findPass();
+    if (pass) return { waited, pass };
+    let code: string | undefined;
+    try {
+      await writeFile(lock, mine, { encoding: "utf8", flag: "wx" });
+      const release = async () => {
+        if ((await readFile(lock, "utf8").catch(() => "")) === mine) await rm(lock, { force: true }).catch(() => undefined);
+      };
+      // The holder may have finished between the look and the lock.
+      pass = await findPass();
+      if (!pass) return { waited, release };
+      await release();
+      return { waited, pass };
+    } catch (error) {
+      code = (error as NodeJS.ErrnoException).code;
+    }
+    // Windows answers EPERM or EBUSY while the holder is removing the file. Time after time, it is a folder we cannot use.
+    if (code !== "EEXIST" && ((code !== "EPERM" && code !== "EBUSY") || ++refused > 8)) return { waited };
+    if (await leftOver(lock)) await rm(lock, { force: true }).catch(() => undefined);
+    if (Date.now() >= until) return { waited };
+    waited = true;
+    await new Promise((done) => setTimeout(done, LOCK_POLL_MS));
+  }
+}
+
+/** Its process is gone, or it is too old to be true. A lock that cannot be read yet is judged by its file's age. */
+async function leftOver(lock: string): Promise<boolean> {
+  try {
+    const { mtimeMs } = await stat(lock);
+    if (Date.now() - mtimeMs > LOCK_STALE_MS) return true;
+    const { pid } = JSON.parse(await readFile(lock, "utf8")) as { pid?: unknown };
+    if (typeof pid !== "number") return false;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  } catch {
+    return false;
+  }
 }
 
 function reuseKey(root: string, tree: string, check: ProjectCheck): string {
@@ -135,9 +206,10 @@ async function readPasses(store: string): Promise<ReuseEntry[]> {
   }
 }
 
-/** Best effort: a pass that cannot be remembered only means the check runs again next time. */
-async function writePasses(store: string, passes: ReuseEntry[]): Promise<void> {
+/** Best effort: a pass that cannot be remembered only means the check runs again next time. Read again first, so another stop's passes stay. */
+async function rememberPass(store: string, entry: ReuseEntry): Promise<void> {
   try {
+    const passes = [...(await readPasses(store)), entry];
     await mkdir(dirname(store), { recursive: true });
     const temp = `${store}.${process.pid}.${randomUUID()}.tmp`;
     await writeFile(temp, `${JSON.stringify({ schema: REUSE_SCHEMA, passes: passes.slice(-REUSE_KEEP) }, null, 2)}\n`, "utf8");
@@ -200,6 +272,10 @@ async function runOne(root: string, outputDir: string, check: ProjectCheck, outp
     reason = `spawn-failure: ${error instanceof Error ? error.message : String(error)}`;
   }
   if (!reason && signal) reason = `process-killed: ${signal}`;
+  if (!reason && check.detected && code !== 0 && code !== null) {
+    const problem = setupProblem(check.command, check.workingDirectory, root, code, stdout.toString("utf8"));
+    if (problem) reason = `setup, not a failing test: ${problem}`;
+  }
   const status: CheckStatus = reason ? "UNKNOWN" : code === 0 ? "PASS" : "FAIL";
   const durationMs = Math.max(0, Date.now() - started);
   const safeRunId = safeSegment(outputDir.split(/[\\/]/).at(-1) ?? "run");

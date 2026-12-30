@@ -252,7 +252,7 @@ function validatePrompts(prompts: unknown, official: boolean, errors: string[]):
       if (typeof prompt.text !== "string" || !prompt.text.trim() || prompt.text.length > MAX_PROMPT_TEXT) errors.push(`${label} text must be 1 to ${MAX_PROMPT_TEXT} characters.`);
     } else if ("sealed" in prompt) {
       onlyKeys(prompt, ["sealed"], label, errors);
-      // Founder decision: open Profiles carry all their data openly; only Notched's Official Profiles seal prompts.
+      // Decided: open Profiles carry all their data openly; only Notched's Official Profiles seal prompts.
       if (!official) errors.push(`${label} is sealed, but only Notched's Official Profiles may seal prompts; open Profiles carry their prompts openly.`);
       const sealed = prompt.sealed;
       if (!isRecord(sealed)) {
@@ -285,7 +285,7 @@ function validateModel(model: unknown, label: string, official: boolean, errors:
     const id = model[key];
     if (id !== undefined && (typeof id !== "string" || !MODEL_ID.test(id) || id.length > 120)) errors.push(`${label} model ${key} must be a provider model id.`);
   }
-  // Founder decision: models are interchangeable; only Official Profiles pin, because their research holds for specific models.
+  // Decided: models are interchangeable; only Official Profiles pin, because their research holds for specific models.
   if (model.pinned !== undefined && !official) errors.push(`${label} pins a model, but only Notched's Official Profiles may pin models; use { kind, prefer } instead.`);
 }
 

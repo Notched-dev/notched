@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +8,7 @@ import { listLibrary, validateProfilePackageV2 } from "@notched/profiles";
 import { assertStoredReceipt, limitationTexts } from "./storedReceipt.js";
 import type { EvaluatorJudge, EvaluatorJudgment } from "../src/evaluator.js";
 import { createCoreStopGate } from "../src/gate.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 /**
  * Drives createCoreStopGate directly (no hook process) with a v2 edition, so each stop-flow path (required checks,
@@ -23,6 +23,8 @@ interface Harness {
   run: InterceptedRun;
   /** Prompt text of each evaluator the judge was asked about, in order. */
   judged: string[];
+  /** The evidence text of each of those calls. */
+  evidence: string[];
   /** The judge's answer by prompt text; default PASS. */
   answers: Map<string, Verdict>;
   put(file: string, content: string): void;
@@ -45,20 +47,20 @@ function flowPackage(id: string, stop: unknown[], blocks: Record<string, unknown
   };
 }
 
-async function withGate(pkg: ReturnType<typeof flowPackage>, options: { checkExit?: number; hashOverride?: string }, fn: (h: Harness) => Promise<void>): Promise<void> {
+async function withGate(pkg: ReturnType<typeof flowPackage>, options: { checkExit?: number; hashOverride?: string; noCode?: boolean; checksConfig?: boolean }, fn: (h: Harness) => Promise<void>): Promise<void> {
   assert.deepEqual(validateProfilePackageV2(pkg).errors, [], "the test package is valid");
   const dir = mkdtempSync(join(tmpdir(), "notched-edge-gate-"));
   const libraryDir = mkdtempSync(join(tmpdir(), "notched-edge-gate-lib-"));
   const builtInDir = mkdtempSync(join(tmpdir(), "notched-edge-gate-builtin-"));
   try {
-    execFileSync("git", ["init", "-q"], { cwd: dir, windowsHide: true, stdio: "ignore" });
+    initRepo(dir);
     const put = (file: string, content: string) => {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), content);
     };
-    put("notched.config.json", JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "unit", command: ["node", "-e", `process.exit(${options.checkExit ?? 0})`], workingDirectory: ".", timeoutMs: 30000 }] }));
+    if (options.checksConfig !== false) put("notched.config.json", JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "unit", command: ["node", "-e", `process.exit(${options.checkExit ?? 0})`], workingDirectory: ".", timeoutMs: 30000 }] }));
     put("notched.supervisor.json", JSON.stringify({ schemaVersion: "notched.supervisor/1", provider: "openrouter", model: "test/model", budgets: { maxTotalTokens: 1000, maxCostUsd: 0.01, maxTimeMs: 1000, maxOutputTokens: 100 }, maxDiffChars: 1000 }));
-    put("src/a.ts", "export const a = 1;\n");
+    if (!options.noCode) put("src/a.ts", "export const a = 1;\n");
     put("docs/readme.md", "docs\n");
     writeFileSync(join(libraryDir, `${pkg.id}-1.0.json`), JSON.stringify(pkg));
     const library = { libraryDir, builtInDir };
@@ -76,9 +78,11 @@ async function withGate(pkg: ReturnType<typeof flowPackage>, options: { checkExi
       setup: { plan: false, supervise: false, gate: true, requirements: "required", flow: "notched.profile/2", profile: { profileId: pkg.id, version: "1.0", intensityId: "standard", packageHash: options.hashOverride ?? entry!.packageHash } },
     };
     const judged: string[] = [];
+    const evidence: string[] = [];
     const answers = new Map<string, Verdict>();
-    const judge: EvaluatorJudge = async ({ prompt }) => {
+    const judge: EvaluatorJudge = async ({ prompt, evidence: text }) => {
       judged.push(prompt);
+      evidence.push(text);
       const verdict = answers.get(prompt) ?? "PASS";
       if (verdict === "THROW") throw new Error("provider unreachable");
       return { verdict, reason: `judged ${verdict}.`, model: "test/model" };
@@ -89,6 +93,7 @@ async function withGate(pkg: ReturnType<typeof flowPackage>, options: { checkExi
       stateDir,
       run,
       judged,
+      evidence,
       answers,
       put,
       fingerprint: async () => {
@@ -120,6 +125,37 @@ async function changed(h: Harness): Promise<StopGateContext["workingTree"]> {
 
 const evaluatorFor = (h: Harness, envelope: any, id: string) => envelope.receipt.evaluators.find((item: any) => item.id === id);
 
+// ------------------------------------------------------------------ waived requirements
+
+test("gate: a to-do the agent set aside reaches the evaluator as set aside with its reason; waiving all of them does not", async () => {
+  const pkg = flowPackage("set-aside", ["judge"], { judge: { type: "evaluator", prompt: "judge", model: "strong", settings: { blocks: "fail" } } }, { judge: "Was every requirement met?" });
+  await withGate(pkg, {}, async (h) => {
+    h.run.requirements = [
+      { id: "fix-total", description: "Fix the total." },
+      { id: "strategy-file", description: "Create marketing/strategy.md." },
+    ] as NonNullable<InterceptedRun["requirements"]>;
+    const report = (second: string) => h.put(`.notched/claude-code/reports/${h.run.runId}.json`, JSON.stringify({ schema: "notched.claude-code.report/1", runId: h.run.runId, results: [
+      { requirementId: "fix-total", status: second, summary: "Fixed; the tests pass." },
+      { requirementId: "strategy-file", status: "OUT_OF_SCOPE", summary: "The user named no such file." },
+    ] }));
+    const tree = await changed(h);
+    report("PASS");
+    const outcome = await h.stop(1, tree);
+    assert.equal(outcome.verdict, "PASS", outcome.reasons.join(" | "));
+    const [planned, setAside] = h.evidence[0]!.split("PLANNED, BUT SET ASIDE BY THE AGENT");
+    assert.match(planned!, /- fix-total: Fix the total\./);
+    assert.doesNotMatch(planned!, /strategy-file/, "not listed as work to judge");
+    assert.match(setAside!, /- strategy-file: Create marketing\/strategy\.md\. The agent's reason: The user named no such file\./);
+    assert.match(JSON.stringify(h.receipt(outcome).receipt.limitations), /'strategy-file' was waived by the builder .*not verified/);
+
+    report("OUT_OF_SCOPE");
+    const all = await h.stop(2, tree);
+    assert.notEqual(all.verdict, "PASS", "waiving everything is still not accepted");
+    assert.doesNotMatch(h.evidence[1]!, /SET ASIDE BY THE AGENT/);
+    assert.match(h.evidence[1]!, /- strategy-file: Create/);
+  });
+});
+
 // ------------------------------------------------------------------ package integrity
 
 test("gate: a package whose hash no longer matches is UNKNOWN with the reason, and nothing runs", async () => {
@@ -145,8 +181,12 @@ test("gate: a required check the project does not have is UNKNOWN (never PASS) e
   await withGate(pkg, {}, async (h) => {
     const outcome = await h.stop(1, await changed(h));
     assert.equal(outcome.verdict, "UNKNOWN");
-    assert.match(outcome.reasons.join("\n"), /requires the check\(s\) lint, so the work could not be checked as this Profile asks: no check here runs lint \(the project's checks: 'unit'\); add one with the id 'lint'/);
-    assert.doesNotMatch(outcome.reasons.join("\n"), /requires the check\(s\) unit/);
+    const reasons = outcome.reasons.join("\n");
+    assert.match(reasons, /Notched could not check this work: the Profile this project runs .*requires the check\(s\) lint, and Notched has none to run for it\. The work itself may be fine; this is about setup\./);
+    assert.match(reasons, /For 'lint': no check here runs lint \(the project's checks: 'unit'\); add one with the id 'lint'/);
+    assert.match(reasons, /switch this project to a Profile or notch that does not require it/);
+    assert.match(reasons, /do not add or change checks in notched\.config\.json just to get past the gate unless the user asks/);
+    assert.doesNotMatch(reasons, /requires the check\(s\) unit/);
     const envelope = h.receipt(outcome);
     assert.equal(envelope.receipt.gate.verdict, "UNKNOWN");
     const required = evaluatorFor(h, envelope, "profile-checks");
@@ -154,6 +194,30 @@ test("gate: a required check the project does not have is UNKNOWN (never PASS) e
     assert.equal(required.result.required, true);
     assert.deepEqual(h.judged, [], "a missing required check means the checks did not pass, so checks.passed steps do not run");
     assert.ok(limitationTexts(envelope).some((item: string) => /Stop step 'afterpass' did not run: it runs only when the checks passed/.test(item)));
+  });
+});
+
+test("gate: in a folder without code, a required 'test' is recorded as not checked and does not hold the stop", async () => {
+  const pkg = flowPackage("edge-required-nocode", ["checks"], { checks: { type: "checks", settings: { required: ["test"] } } });
+  await withGate(pkg, { noCode: true }, async (h) => {
+    const atStart = await h.fingerprint();
+    h.put("docs/readme.md", "more notes\n");
+    const outcome = await h.stop(1, { atStart, atStop: await h.fingerprint() });
+    assert.equal(outcome.verdict, "PASS", outcome.reasons.join(" | "));
+    const required = evaluatorFor(h, h.receipt(outcome), "profile-checks");
+    assert.equal(required.result.status, "UNKNOWN", "not checked is never recorded as passed");
+    assert.equal(required.result.required, false);
+    assert.match(required.result.summary, /This folder has no code .* nothing to run the Profile's required check\(s\) 'test' on\. Recorded as not checked, not as passed/);
+  });
+  await withGate(pkg, {}, async (h) => {
+    const outcome = await h.stop(1, await changed(h));
+    assert.equal(outcome.verdict, "UNKNOWN", "with code, a missing required 'test' still holds the stop");
+    assert.equal(outcome.setupOnly, true, "nothing left is the agent's to fix");
+  });
+  await withGate(pkg, { checkExit: 3 }, async (h) => {
+    const outcome = await h.stop(1, await changed(h));
+    assert.equal(outcome.verdict, "FAIL");
+    assert.equal(outcome.setupOnly, undefined, "a real failure beside it is still the agent's to fix");
   });
 });
 
@@ -401,5 +465,74 @@ test("gate: without fingerprints, files.changed steps do not run (unknown change
     const outcome = await h.stop(1, { atStart: await h.fingerprint() }, [write]);
     assert.deepEqual(h.judged, []);
     assert.ok(limitationTexts(h.receipt(outcome)).some((item: string) => /Stop step 'srcjudge' did not run/.test(item)));
+  });
+});
+
+test("gate: loose test scripts below the top folder are named, not run, and the required test stays UNKNOWN", async () => {
+  const pkg = flowPackage("edge-loose-tests", ["checks"], { checks: { type: "checks", settings: { required: ["test"] } } }, {});
+  await withGate(pkg, { checksConfig: false }, async (h) => {
+    // A script that would leave a mark if Notched ran it.
+    h.put("business/test.py", "open('ran', 'w').write('x')\n");
+    h.put("business/test_app.py", "open('ran', 'w').write('x')\n");
+    const outcome = await h.stop(1, await changed(h));
+    assert.equal(outcome.verdict, "UNKNOWN");
+    const reasons = outcome.reasons.join("\n");
+    assert.match(reasons, /does not know whether it may run them: business\/test/);
+    assert.match(reasons, /business\/test_app\.py/);
+    assert.match(reasons, /business\/test\.py/);
+    assert.doesNotMatch(reasons, /this project has no(ne| such)/);
+    assert.equal(existsSync(join(h.dir, "business", "ran")) || existsSync(join(h.dir, "ran")), false);
+  });
+});
+
+test("gate: a run with nothing to judge (no code, no to-dos) is not checked and does not hold the stop", async () => {
+  const pkg = flowPackage(
+    "edge-nothing-to-judge",
+    ["checks", { block: "afterpass", when: "checks.passed" }],
+    { checks: { type: "checks", settings: { required: ["test"] } }, afterpass: { type: "evaluator", prompt: "afterpass", model: "fast", settings: { blocks: "fail" } } },
+    { afterpass: "Judge it." },
+  );
+  await withGate(pkg, { noCode: true, checksConfig: false }, async (h) => {
+    const atStart = await h.fingerprint();
+    h.put("docs/conclusions.md", "advice\n");
+    const outcome = await h.stop(1, { atStart, atStop: await h.fingerprint() });
+    assert.equal(outcome.verdict, "SKIPPED", outcome.reasons.join(" | "));
+    assert.match(outcome.reasons.join(" "), /Nothing to check: this folder has no code/);
+    assert.deepEqual(h.judged, []);
+  });
+});
+
+test("gate: a run that changed only documents is not held for a test this project does not have; one that changed code still is", async () => {
+  const pkg = flowPackage(
+    "edge-documents-only",
+    ["checks", { block: "afterpass", when: "checks.passed" }],
+    { checks: { type: "checks", settings: { required: ["test"] } }, afterpass: { type: "evaluator", prompt: "afterpass", model: "fast", settings: { blocks: "fail" } } },
+    { afterpass: "Judge it." },
+  );
+  const wrote = (path: string) => [{ event: "PostToolUse", tool: "Write", path }] as never;
+  await withGate(pkg, { checksConfig: false }, async (h) => {
+    const atStart = await h.fingerprint();
+    h.put("docs/design.md", "The dragon lives in the tower.\n");
+    const afterDoc = await h.fingerprint();
+    const documents = await h.stop(1, { atStart, atStop: afterDoc }, wrote("docs/design.md"));
+    assert.equal(documents.verdict, "SKIPPED", documents.reasons.join(" | "));
+    assert.match(documents.reasons.join(" "), /this run changed only documents and the run has no to-dos.*Recorded as not checked, not as passed/);
+    const alsoCode = await h.stop(2, { atStart, atStop: afterDoc }, wrote("src/app.ts"));
+    assert.equal(alsoCode.verdict, "UNKNOWN", "a file tool wrote code, whatever the folder shows");
+    h.put("src/app.ts", "export const lives = 3;\n");
+    const code = await h.stop(3, { atStart, atStop: await h.fingerprint() }, wrote("docs/design.md"));
+    assert.equal(code.verdict, "UNKNOWN", "code changed too, so the missing test still holds the stop");
+    const blind = await h.stop(4, {}, wrote("docs/design.md"));
+    assert.equal(blind.verdict, "UNKNOWN", "Notched could not see what changed");
+  });
+  // Other checks exist here, but not the required one: recorded as not checked, not as passed.
+  await withGate(pkg, {}, async (h) => {
+    const atStart = await h.fingerprint();
+    h.put("docs/design.md", "The dragon lives in the tower.\n");
+    const outcome = await h.stop(1, { atStart, atStop: await h.fingerprint() });
+    const required = evaluatorFor(h, h.receipt(outcome), "profile-checks");
+    assert.equal(required.result.status, "UNKNOWN");
+    assert.equal(required.result.required, false);
+    assert.match(required.result.summary, /changed only documents, and Notched has no such check in this project/);
   });
 });

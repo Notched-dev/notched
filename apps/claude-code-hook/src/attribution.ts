@@ -34,14 +34,17 @@ export async function runFileChanges(projectRoot: string, events: readonly HookE
   const editedByBuilder = new Set(
     events.filter((event) => event.event === "PostToolUse" && event.tool !== undefined && MODIFYING_TOOLS.has(event.tool) && event.path).map((event) => normalize(event.path!)),
   );
-  const changed = atStart && atStop ? await changedPathsBetween(projectRoot, atStart, atStop) : undefined;
+  // Only a fingerprint of the whole project can say that a file did not change during the run.
+  const changed = atStart?.startsWith("git-tree:") && atStop ? await changedPathsBetween(projectRoot, atStart, atStop) : undefined;
   return { editedByBuilder, ...(changed ? { changedDuringRun: new Set(changed.map(normalize)) } : {}) };
 }
 
 /** Project files named in a check's output, as project-relative paths, in order of first mention. */
 export function filesInOutput(output: string, projectRoot: string): string[] {
   const found: string[] = [];
-  for (const match of output.matchAll(PATH_PATTERN)) {
+  // Package managers echo the command first ("$ node scripts/x.mjs", npm: "> node scripts/x.mjs"); a code frame ("> 12 |") stays.
+  const said = output.replace(/^(?:\$|>(?! *\d+ *\|)) .*$/gm, "");
+  for (const match of said.matchAll(PATH_PATTERN)) {
     let candidate = match[0].replace(/^file:\/\/\/?/, "").replaceAll("\\", "/");
     if (isAbsolute(candidate)) {
       const inside = relative(projectRoot, candidate);
@@ -77,7 +80,7 @@ export interface FailureExplanation {
   text: string;
   /**
    * The failure points only at files changed outside the builder's file tools: the files the output names changed
-   * during the run and the builder edited none of them, or the output names no file and the builder edited nothing.
+   * during the run and the builder edited none of them, or the builder edited no project file at all.
    * Another agent is the likely cause, though the builder's own Bash commands cannot be ruled out.
    */
   othersOnly: boolean;
@@ -98,7 +101,7 @@ export async function explainFailure(projectRoot: string, evidenceRef: string, c
     // The output names no project file; what changed in the tree is still the most useful pointer (seen live: a
     // check failed because another agent changed package.json, which the output never named).
     if (!outside || outside.length === 0) return undefined;
-    return { othersOnly: changes.editedByBuilder.size === 0, text: `Its output names no project file. During this run these files changed outside your file tools (Bash, or another agent in this working tree): ${listed(outside)}. If none of them is yours, the failure may come from another agent's work; do not edit their files to make it pass. (Attribution is a heuristic.)` };
+    return { othersOnly: !editedProject(changes), text: `Its output names no project file. During this run these files changed outside your file tools (Bash, or another agent in this working tree): ${listed(outside)}. If none of them is yours, the failure may come from another agent's work; do not edit their files to make it pass. (Attribution is a heuristic.)` };
   }
   const parts: string[] = [];
   if (attribution.editedByBuilder.length) parts.push(`files you edited in this run: ${attribution.editedByBuilder.join(", ")}`);
@@ -115,8 +118,13 @@ export async function explainFailure(projectRoot: string, evidenceRef: string, c
   }
   return {
     text: `${text} (Attribution is a heuristic based on file paths in the output.)`,
-    othersOnly: attribution.editedByBuilder.length === 0 && attribution.changedByOthersOrBash.length > 0,
+    othersOnly: attribution.editedByBuilder.length === 0 && (attribution.changedByOthersOrBash.length > 0 || (!editedProject(changes) && (outside ?? []).length > 0)),
   };
+}
+
+/** Whether the builder's file tools changed the project: its run report and files elsewhere (notes, scratch) do not count. */
+function editedProject(changes: RunFileChanges): boolean {
+  return [...changes.editedByBuilder].some((file) => !file.startsWith(".notched/") && !file.startsWith("../") && !/^(?:[A-Za-z]:|\/)/.test(file));
 }
 
 /** Files changed during the run that the builder did not touch with its file tools, Notched's own records excluded. */

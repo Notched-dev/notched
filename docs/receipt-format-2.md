@@ -195,12 +195,18 @@ The first list (22 codes), in [`packages/receipts/src/v2/limitations.ts`](../pac
 | `no-task-requirements` | The run had no to-dos to hold the agent to; only the checks were gated. |
 | `advisory-todos` | To-dos were planned as guidance; the gate did not hold the agent to them. |
 | `requirement-waived` | The agent waived a requirement as out of scope; not verified. |
+| `requirement-replaced` | A later message of the user changed a to-do, so a newer one took its place; a model judged that it did (added 2026-12-24). |
 | `report-problem` | The agent's requirement report was missing, invalid, or waived everything. |
 | `prompt-not-recorded` | The prompt text is not in the receipt. |
 | `triage-said-no-change` | Council's triage judged the prompt as asking for no change, yet files changed. |
 | `checks-not-run` | The project's checks were not run at the stop. |
 | `checks-detected` | No check config; Notched ran checks it found in the project's files. |
+| `weak-change-detection` | Git did not cover the whole project: changes were seen in one repository below it, or from files' sizes and times (added 2026-12-23). |
+| `changes-not-seen` | Notched could not tell which files changed in the run, so a reviewer saw no changes (added 2026-12-23). |
 | `checks-reused` | A check was not run again: its PASS on a byte-identical working tree (by git tree) was reused, with that run's log as evidence (added 2026-12-07). |
+| `tests-removed` | Test files that existed when the run started were gone at the stop, so the checks no longer cover them (added 2026-12-22). |
+| `tests-switched-off` | Tests were skipped, narrowed with `.only`, removed, or left with fewer assertions inside files that are still there (added 2026-12-22). |
+| `checks-changed` | A check that was there when the run started was changed to run something else, or removed, or a script or test-runner setting it runs from was changed. Names the check or file, not the command (added 2026-12-22). |
 | `not-checked` | Notched did not check this run at all; the text says why. |
 | `nothing-verified` | No check ran and no result in the receipt was verified (split from `not-checked` on 2026-12-04, before any release). |
 | `evidence-not-fetched` | Evidence the agent reported is named by reference; Notched did not read it. |

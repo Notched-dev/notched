@@ -1,6 +1,6 @@
 # Context engineering in Notched (design, 2026-12-18)
 
-Status: partly built (2026-12-18): the final review's symbol list, the notes store, notes from checks and steering, and Council and steering reading them. Since built: hotspots, the Desktop notes screen, and corrections (kept only when the user clicks Keep). Not built yet: layout notes, the bench comparison. The founder asked for it on 2026-12-18
+Status: partly built (2026-12-18): the final review's symbol list, the notes store, notes from checks and steering, and Council and steering reading them. Since built: hotspots, the Desktop notes screen, and corrections (kept only when the user clicks Keep). Not built yet: layout notes, the bench comparison. Asked for on 2026-12-18
 ("thats just context engineering for notched. we should get into that. also good to think of where its stored").
 
 ## The idea
@@ -41,7 +41,7 @@ approved; the agent never writes notes itself.
 
 ## Where it is stored
 
-**Decided 2026-12-18 (the founder): always local, even with Hosted.** Notes live in C below. Hosted never stores them;
+**Decided 2026-12-18: always local, even with Hosted.** Notes live in C below. Hosted never stores them;
 a model sees them only inside one call, like the project facts. B (a committed, team-shared file) is not planned for now.
 
 ### The options considered

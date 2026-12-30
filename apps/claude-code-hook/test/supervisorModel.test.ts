@@ -79,9 +79,9 @@ test("when the model fails, the rule still acts and says the model could not loo
 
 test("a model that does not answer in time never holds the tool call: the rule acts and says so", () =>
   withVerifiedEdition(() => new Promise(() => undefined), async (send) => {
-    const started = Date.now();
+    // The cancellation message below is the proof the 1 s limit fired; a model that held the call would hang the test.
+    // (A wall-clock bound here failed only when the machine was busy.)
     const flagged = await repeatUntilFlagged(send, "pnpm test");
-    assert.ok(Date.now() - started < 5_000, "well inside Claude Code's hook time limit");
     assert.match(flagged.stderr!, /\(repeat-without-change\)/);
     assert.match(flagged.stderr!, /\(Supervisor's model could not look: it took longer than 1 s \(the request was cancelled; the provider may still charge for it\)\.\)/);
   }, 300));

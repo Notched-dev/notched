@@ -26,11 +26,17 @@ function isAppUrl(url, origin) {
 /** Denies navigation away from the app origin and blocks non-loopback subresources at the session layer. */
 function hardenBrowser(origin) {
   const ses = session.defaultSession;
-  ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  // One permission: the page may put a picture on the clipboard when the user clicks Copy. It can never read it.
+  const mayCopy = (permission, url) => permission === "clipboard-sanitized-write" && isAppUrl(url, origin);
+  ses.setPermissionRequestHandler((_webContents, permission, callback, details) => callback(mayCopy(permission, details?.requestingUrl)));
   if (typeof ses.setPermissionCheckHandler === "function") {
-    ses.setPermissionCheckHandler(() => false);
+    ses.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => mayCopy(permission, requestingOrigin));
   }
-  ses.on("will-download", (event) => event.preventDefault());
+  // One download: the picture the page made itself (a blob of its own origin). Electron asks the user where to save it.
+  ses.on("will-download", (event, item) => {
+    const picture = item.getURL().startsWith("blob:") && isAppUrl(item.getURL(), origin) && item.getMimeType() === "image/png";
+    if (!picture) event.preventDefault();
+  });
   ses.webRequest.onBeforeRequest({ urls: ["*://*/*"] }, (details, callback) => {
     callback({ cancel: !isAppUrl(details.url, origin) });
   });

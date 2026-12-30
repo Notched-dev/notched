@@ -46,3 +46,22 @@ test("input fitting refuses to drop the user's own words when no pasted block ca
   assert.equal(result.fitting.promptBlocksShortened, 0);
   assert.equal(result.input.prompt, prompt);
 });
+
+test("above 16,000 tokens a higher budget sends no more text: it is room for the answers", () => {
+  const context = Array.from({ length: 60 }, (_, index) => `user: message ${index} ${"word ".repeat(60)}`).join("\n");
+  const sent = (budget: number) => {
+    const { input } = fitCouncilInput({ prompt: "Fix the login form.", context }, budget, true);
+    return input.prompt.length + (input.context?.length ?? 0);
+  };
+  assert.equal(sent(20_000), sent(16_000));
+  assert.equal(sent(24_000), sent(16_000));
+  assert.ok(sent(8_000) < sent(16_000), "a lower budget still sends less");
+});
+
+test("a long request the user typed is not refused while the whole budget has room for it", () => {
+  const prompt = `Please change this: ${"and also this part of it ".repeat(260)}`;
+  assert.equal(fitCouncilInput({ prompt }, 16_000, true).fitting.fits, false);
+  const roomy = fitCouncilInput({ prompt }, 24_000, true);
+  assert.equal(roomy.fitting.fits, true);
+  assert.equal(roomy.input.prompt, prompt);
+});

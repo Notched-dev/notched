@@ -68,7 +68,7 @@ Every run now gets a local receipt, whether or not the Gate ran. Gated receipts 
 | Stopped by the loop or stuck guard (`gate-failed`) | The attempt receipts already written stand; no extra record |
 | Skipped: nothing changed | `{"kind":"not-checked","reason":"no-change"}` |
 | Skipped: no checks and no requirements | `{"kind":"not-checked","reason":"no-checks"}` |
-| The edition has no gate step | `{"kind":"not-checked","reason":"no-gate-step"}` |
+| The edition has no gate step, or the user left Notched out of the message (limitation `skipped-by-user`) | `{"kind":"not-checked","reason":"no-gate-step"}` |
 | The session ended without a stop | `{"kind":"not-checked","reason":"session-ended"}` |
 | A new prompt arrived before the run stopped | `{"kind":"not-checked","reason":"superseded"}` |
 

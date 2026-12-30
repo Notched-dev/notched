@@ -97,7 +97,7 @@ A project's choice is `notched.profile.json` (schema `notched.project-profile/1`
 Each intensity is a **fixed, named edition** of its Profile, not a setting to tune: it has its own steps and step settings, published together and hashed with the package. Users choose an edition as a whole.
 
 - **Edition ID:** `publisher/profile-sector-intensity`, for example `notched/bugfix-proof-first-general-standard` (no publisher: `unpublished`; no sector: `general`). A Profile whose id is its sector says it once: `notched/general-standard`.
-- **Edition name:** `Profile · Sector · Intensity`, for example "Bugfix: Proof First · General · Standard"; "General · Standard" when the Profile's name is its sector's.
+- **Edition name:** `Profile · Sector · Level`, where Notched's levels light, standard and strict show as Notch 1, 2 and 3 (`levelName`; the package label and id stay as published), for example "Bugfix: Proof First · General · Notch 2"; "General · Notch 2" when the Profile's name is its sector's.
 - **Where it runs is not part of the name.** `executionModes` says where a Profile may run (an Official Profile whose instructions must stay protected lists only `hosted`); each receipt records how a run actually ran. One method keeps one name and one hash, so its research and run history stay together however it runs. Desktop and a store show the mode as a badge next to the name.
 - The editions of one Profile share its version: they are researched, versioned, and published together.
 

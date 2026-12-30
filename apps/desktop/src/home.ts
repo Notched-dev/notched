@@ -45,7 +45,7 @@ export interface HomeReport {
   totals: { tasks: number; checked: number; passed: number; failed: number; notSure: number; notChecked: number };
   caught: { count: number; items: CaughtItem[] };
   feedback: { answered: number; wrong: number } | null;
-  cost: { userPaidUsd: number | null; callsWithCost: number; callsWithoutCost: number; councilMedianSeconds: number | null; councilRuns: number };
+  cost: { userPaidUsd: number | null; callsWithCost: number; callsWithoutCost: number; hostedCalls: number; councilMedianSeconds: number | null; councilRuns: number };
   projects: Array<{ name: string; path: string; lastRunAt: string | null; editionName: string | null; source: EditionSummary["source"]; lastVerdict: string | null }>;
   notes: string[];
 }
@@ -62,9 +62,46 @@ export const homeRoutes: ScreenRoutes = async (url, method, _request, response, 
   if (method !== "GET") helpers.fail(405, "Method not allowed.");
   const requested = url.searchParams.get("period") ?? "7d";
   if (!HOME_PERIODS.includes(requested as HomePeriod)) helpers.fail(400, "period must be today, 7d, 30d, or all.");
-  helpers.sendJson(response, 200, await readHome(helpers.projectRoot, requested as HomePeriod));
+  // `quick=1`: the numbers last read for this period, at once, marked `remembered`. The page then asks again without it.
+  if (url.searchParams.get("quick") === "1") {
+    const known = remembered.get(memoryKey(helpers.projectRoot, requested as HomePeriod));
+    if (known) {
+      helpers.sendJson(response, 200, { ...known, remembered: true });
+      return true;
+    }
+    helpers.sendJson(response, 200, await readAndRemember(helpers.projectRoot, requested as HomePeriod));
+    void prepareOtherPeriods(helpers.projectRoot);
+    return true;
+  }
+  helpers.sendJson(response, 200, await readAndRemember(helpers.projectRoot, requested as HomePeriod));
   return true;
 };
+
+/**
+ * Reading every project's records takes a second or more, so switching the period used to wait that long each time.
+ * The last report of each period is kept in this process, never on disk, and only given to a page that asks for it.
+ */
+const remembered = new Map<string, HomeReport>();
+const reading = new Map<string, Promise<HomeReport>>();
+const memoryKey = (projectRoot: string, period: HomePeriod): string => `${key(projectRoot)}|${period}`;
+
+function readAndRemember(projectRoot: string, period: HomePeriod): Promise<HomeReport> {
+  const id = memoryKey(projectRoot, period);
+  const running = reading.get(id);
+  if (running) return running;
+  const work = readHome(projectRoot, period)
+    .then((report) => { remembered.set(id, report); return report; })
+    .finally(() => reading.delete(id));
+  reading.set(id, work);
+  return work;
+}
+
+/** One after another, so opening Desktop does not read everything at once. A period that fails is read when asked for. */
+async function prepareOtherPeriods(projectRoot: string): Promise<void> {
+  for (const period of HOME_PERIODS) {
+    if (!remembered.has(memoryKey(projectRoot, period))) await readAndRemember(projectRoot, period).catch(() => undefined);
+  }
+}
 
 export function homeWindow(period: HomePeriod, now: Date): { start: Date | null; label: string } {
   if (period === "all") return { start: null, label: "All recorded runs" };
@@ -114,17 +151,18 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
   let userPaid: number | null = null;
   let callsWithCost = 0;
   let callsWithoutCost = 0;
+  let hostedCalls = 0;
   const councilSeconds: number[] = [];
   const projectRows: HomeReport["projects"] = [];
 
   // Each project's runs and usage are read up front, every project at once; the loop below only adds them up.
   const usagePeriod: UsagePeriod = period === "today" || period === "7d" ? period : "all";
   const settle = <T>(promise: Promise<T>) => promise.then((value) => ({ value }), (error: unknown) => ({ error }));
-  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now))])));
+  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now)), settle(readLive(project.path)), readEditionSummary(project.path).catch(() => null)])));
 
   for (const [projectIndex, project] of projects.entries()) {
     const name = basename(project.path) || project.path;
-    const [summaryRead, usageRead] = reads[projectIndex]!;
+    const [summaryRead, usageRead, liveRead, projectEdition] = reads[projectIndex]!;
     let runs: RunSummaryView[] = [];
     try {
       if ("error" in summaryRead) throw summaryRead.error;
@@ -166,13 +204,15 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
           if (bucket.key < firstDay) continue;
           if (bucket.reportedCostUsd !== null && bucket.reportedCostUsd > 0) userPaid = (userPaid ?? 0) + bucket.reportedCostUsd;
           callsWithoutCost += bucket.unreportedCalls;
-          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls - bucket.hostedCalls - bucket.unknownBillingCalls);
+          hostedCalls += bucket.hostedCalls;
+          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls);
         }
       } else {
         const paid = usage.money.userPaid;
         if (paid.reportedCostUsd !== null) userPaid = (userPaid ?? 0) + paid.reportedCostUsd;
         callsWithCost += paid.callsWithReportedCost;
         callsWithoutCost += paid.callsWithoutReportedCost;
+        hostedCalls += usage.money.hosted.calls;
       }
     } else if (usage && !usage.available && usage.reason) {
       notes.push(`${name}: ${usage.reason}`);
@@ -184,22 +224,21 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
     for (const run of blockedRuns) {
       caughtCount += run.blocks ?? 0;
     }
-    for (const run of blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT)) {
+    const described = blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT);
+    const details = await Promise.all(described.map((run) => settle(readRunDetail(project.path, run.runId))));
+    for (const [index, run] of described.entries()) {
       let what = "The agent was stopped before it could finish.";
-      try {
-        const detail = await readRunDetail(project.path, run.runId);
-        what = describeBlock(detail, failingByRun.get(run.runId) ?? []);
-      } catch (error) {
-        notes.push(`${name}: run ${run.runId.slice(0, 8)} could not be described (${message(error)}).`);
-      }
+      const detail = details[index]!;
+      if ("error" in detail) notes.push(`${name}: run ${run.runId.slice(0, 8)} could not be described (${message(detail.error)}).`);
+      else what = describeBlock(detail.value, failingByRun.get(run.runId) ?? []);
       caughtItems.push({ project: project.path, projectName: name, runId: run.runId, when: run.endedAt ?? run.startedAt, what, attempts: run.blocks ?? 0, kind: "stop-blocked" });
     }
 
     // Live Supervisor blocks: an action stopped before it ran.
     try {
-      const root = await findProjectRoot(project.path);
-      if (key(root) === key(project.path)) {
-        const live = await loadLiveRuns(project.path);
+      if ("error" in liveRead) throw liveRead.error;
+      const live = liveRead.value;
+      if (live) {
         for (const session of live.sessions) {
           for (const liveRun of session.runs) {
             for (const event of liveRun.events) {
@@ -228,8 +267,8 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
     // Council's time per prompt, from its own records.
     try {
       const stateDir = await resolveStateDir(project.path);
-      for (const run of periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT)) {
-        const text = await readFile(join(stateDir, "council", `${run.runId}.json`), "utf8").catch(() => undefined);
+      const texts = await Promise.all(periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT).map((run) => readFile(join(stateDir, "council", `${run.runId}.json`), "utf8").catch(() => undefined)));
+      for (const text of texts) {
         if (text === undefined) continue;
         try {
           const record = JSON.parse(text) as { status?: unknown; calls?: unknown; totals?: { durationMs?: unknown } };
@@ -245,7 +284,6 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
       // No Notched records in this project yet.
     }
 
-    const projectEdition = await readEditionSummary(project.path).catch(() => null);
     projectRows.push({
       name,
       path: project.path,
@@ -278,12 +316,18 @@ export async function readHome(desktopProjectRoot: string, period: HomePeriod, n
       userPaidUsd: userPaid === null ? null : Number(userPaid.toFixed(6)),
       callsWithCost,
       callsWithoutCost,
+      hostedCalls,
       councilMedianSeconds: median(councilSeconds),
       councilRuns: councilSeconds.length,
     },
     projects: projectRows,
     notes,
   };
+}
+
+/** A project's live events, or nothing when they belong to a folder above it. */
+async function readLive(path: string): Promise<Awaited<ReturnType<typeof loadLiveRuns>> | undefined> {
+  return key(await findProjectRoot(path)) === key(path) ? loadLiveRuns(path) : undefined;
 }
 
 function describeBlock(detail: Awaited<ReturnType<typeof readRunDetail>>, failingChecks: string[]): string {

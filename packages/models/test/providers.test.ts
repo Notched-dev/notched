@@ -44,3 +44,13 @@ test("Jev refuses a general JSON schema rather than guessing an API mapping", as
   const provider = new JevProvider({ getEnvironment: async () => ({ JEV_API_KEY: "jev-secret" }), fetch: async () => { throw new Error("must not call network"); } });
   await assert.rejects(() => provider.complete({ model: "jev-latest", messages: [], jsonSchema: { name: "freeform", schema: { type: "object", properties: { title: { type: "string" } } } }, maxOutputTokens: 20, timeoutMs: 1000 }), /one boolean property/);
 });
+
+test("OpenRouter is asked for little thinking only when the call says so", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  const provider = new OpenRouterProvider({ getEnvironment: async () => ({ OPENROUTER_API_KEY: "k" }), fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return json({ model: "m", choices: [{ message: { content: "{}" } }], usage: { prompt_tokens: 1, completion_tokens: 1, cost: 0 } }); } });
+  const call = { model: "m", messages: [{ role: "user" as const, content: "x" }], maxOutputTokens: 10, timeoutMs: 1000 };
+  await provider.complete(call);
+  await provider.complete({ ...call, thinking: "low" });
+  assert.equal("reasoning" in bodies[0]!, false);
+  assert.deepEqual(bodies[1]!.reasoning, { effort: "low" });
+});

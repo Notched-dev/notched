@@ -9,7 +9,7 @@ import { providerKeysInUse } from "./providerKeys.js";
  */
 export async function editionNeeds(entry: LibraryEntry, intensityId: string, projectRoot: string, environment: NodeJS.ProcessEnv = process.env, options: { pluginVariables?: readonly string[] } = {}): Promise<string[]> {
   const intensity = entry.intensities.find((item) => item.id === intensityId);
-  if (!intensity) return [`${entry.profileId}@${entry.version} has no strictness level '${intensityId}'.`];
+  if (!intensity) return [`${entry.profileId}@${entry.version} has no level '${intensityId}'.`];
   const needs: string[] = [];
   let usesModels = false;
   for (const step of intensity.steps) {

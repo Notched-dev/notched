@@ -16,6 +16,8 @@ export interface BenchRunConfiguration {
   grounding: "on" | "off";
   /** Give Council each planning case's project notes. Default on; off measures what the notes add. */
   projectNotes?: "on" | "off";
+  /** A Council panel (members' personas and prompts, optional judge prompt) to plan with instead of the built-in prompts. */
+  councilPanelFile?: string;
 }
 export interface BenchConfig {
   schemaVersion: "notched.bench-config/1";
@@ -62,7 +64,7 @@ export function validateBenchConfig(value: unknown): { config?: BenchConfig; err
   if (Array.isArray(value.configurations)) for (const [index, raw] of value.configurations.entries()) {
     const field = `configurations[${index}]`;
     if (!record(raw)) { errors.push(`${field} must be an object.`); continue; }
-    exactKeys(raw, ["id", "councilConfigFile", "supervisorConfigFile", "openrouterModel", "jevModel", "supervisorModel", "planningJudgeModel", "groundingModel", "triageProvider", "triageThreshold", "grounding", "projectNotes"], field, errors);
+    exactKeys(raw, ["id", "councilConfigFile", "supervisorConfigFile", "openrouterModel", "jevModel", "supervisorModel", "planningJudgeModel", "groundingModel", "triageProvider", "triageThreshold", "grounding", "projectNotes", "councilPanelFile"], field, errors);
     if (!isId(raw.id) || configIds.has(raw.id)) errors.push(`${field}.id must be a unique stable ID.`); else configIds.add(raw.id);
     for (const key of ["councilConfigFile", "supervisorConfigFile"]) if (!safeRelativeFile(raw[key])) errors.push(`${field}.${key} must be a project-relative JSON path without traversal.`);
     for (const key of ["openrouterModel", "jevModel", "supervisorModel", "planningJudgeModel", "groundingModel"]) if (raw[key] !== undefined && (typeof raw[key] !== "string" || !MODEL.test(raw[key]))) errors.push(`${field}.${key} must be a provider model ID.`);
@@ -71,6 +73,7 @@ export function validateBenchConfig(value: unknown): { config?: BenchConfig; err
     if (raw.triageThreshold !== undefined) finiteRange(raw.triageThreshold, 0.5, 1, `${field}.triageThreshold`, errors);
     if (raw.grounding !== "on" && raw.grounding !== "off") errors.push(`${field}.grounding must be on or off.`);
     if (raw.projectNotes !== undefined && raw.projectNotes !== "on" && raw.projectNotes !== "off") errors.push(`${field}.projectNotes must be on or off.`);
+    if (raw.councilPanelFile !== undefined && !safeRelativeFile(raw.councilPanelFile)) errors.push(`${field}.councilPanelFile must be a project-relative JSON path without traversal.`);
     if (isId(raw.id) && safeRelativeFile(raw.councilConfigFile) && safeRelativeFile(raw.supervisorConfigFile) && typeof raw.planningJudgeModel === "string" && MODEL.test(raw.planningJudgeModel) && raw.triageProvider === "auto" && (raw.grounding === "on" || raw.grounding === "off")) {
       configurations.push({ id: raw.id, councilConfigFile: raw.councilConfigFile, supervisorConfigFile: raw.supervisorConfigFile,
         ...(typeof raw.openrouterModel === "string" ? { openrouterModel: raw.openrouterModel } : {}),
@@ -79,7 +82,9 @@ export function validateBenchConfig(value: unknown): { config?: BenchConfig; err
         planningJudgeModel: raw.planningJudgeModel,
         ...(typeof raw.groundingModel === "string" ? { groundingModel: raw.groundingModel } : {}),
         triageProvider: raw.triageProvider as BenchRunConfiguration["triageProvider"],
-        ...(typeof raw.triageThreshold === "number" ? { triageThreshold: raw.triageThreshold } : {}), grounding: raw.grounding });
+        ...(typeof raw.triageThreshold === "number" ? { triageThreshold: raw.triageThreshold } : {}), grounding: raw.grounding,
+        ...(raw.projectNotes === "on" || raw.projectNotes === "off" ? { projectNotes: raw.projectNotes } : {}),
+        ...(typeof raw.councilPanelFile === "string" ? { councilPanelFile: raw.councilPanelFile } : {}) });
     }
   }
   if (errors.length) return { errors };

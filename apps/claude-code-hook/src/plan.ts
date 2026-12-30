@@ -194,7 +194,10 @@ ${conversation.text}`
     if (result.status !== "OK") throw new Error(`Council ${result.status}: ${result.reasons.join("; ") || "no reason given"}`);
     const kept = grounding ? result.requirements.filter((item) => grounding.kept.includes(item.id)) : result.requirements;
     const lines = [councilSummary(result), ...(result.panel?.notes ?? [])];
-    if (grounding?.status === "FAILED") lines.push(`Grounding check: ${grounding.reason}`);
+    if (grounding?.status === "FAILED") {
+      lines.push(`Grounding check: ${grounding.reason}`);
+      if (existing.length > 0) lines.push("So Notched does not know whether this message changed an earlier to-do. The user's newest message wins: where a to-do goes against it, do what the user wrote, report that to-do OUT_OF_SCOPE with the user's words, and tell the user.");
+    }
     if (grounding?.status === "OK" && grounding.dropped.length > 0) {
       lines.push(
         `Grounding check dropped ${grounding.dropped.length} of ${result.requirements.length} requirement(s) as not based on what the user asked: ${grounding.dropped.map((item) => `${item.id} (${item.reason})`).join("; ")}.`,
@@ -205,6 +208,7 @@ ${conversation.text}`
     }
     return {
       requirements: kept.map((item) => ({ id: item.id, description: `${item.description.trim()} Check: ${item.checkMethod.trim()}`, ...(item.probe ? { probe: item.probe } : {}) })),
+      ...(grounding?.replaced?.length ? { replaces: grounding.replaced } : {}),
       contextLines: lines,
     };
   }
@@ -223,7 +227,7 @@ export function joinedRunNote(run: Pick<InterceptedRun, "requirements" | "backgr
       ? "Council is still planning the run's first message in the background; that work will get its own to-dos."
       : "The run has no to-dos yet.";
   return `This message arrived while the agent was already working on this run, so it joins the run. ${listed}
-Plan only work this message adds that the run does not already cover. A message that repeats, confirms or corrects the work, or only says how to work (for example "don't ask me before reinstalling"), adds no to-do.`;
+Plan only work this message adds that the run does not already cover. When this message changes what a listed to-do asks for, plan one new to-do, with a new id, that says what the user wants now: the newest message wins over the list and over anything said earlier, so never plan the old wish again. A message that repeats or confirms the work, or only says how to work (for example "don't ask me before reinstalling"), adds no to-do.`;
 }
 
 /** The run's Profile id for loading its own model settings, or nothing when the run has no Profile. */

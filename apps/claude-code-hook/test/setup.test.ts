@@ -44,7 +44,7 @@ test("each edition of Notched Core 1.0 maps to what the hook runs, and the run n
     choose(dir, "standard");
     const standard = await setup(context);
     assert.deepEqual({ plan: standard!.plan, supervise: standard!.supervise, gate: standard!.gate, requirements: standard!.requirements }, { plan: true, supervise: true, gate: true, requirements: "advisory" });
-    assert.match(standard!.notes![0]!, /This run follows Notched Core · General · Standard \(notched\/core-general-standard, version 1\.0, chosen in the project's notched\.profile\.json\): Council plans to-dos as guidance/);
+    assert.match(standard!.notes![0]!, /This run follows Notched Core · General · Notch 2 \(notched\/core-general-standard, version 1\.0, chosen in the project's notched\.profile\.json\): Council plans to-dos as guidance/);
 
     assert.equal(standard!.finalReview, undefined);
 

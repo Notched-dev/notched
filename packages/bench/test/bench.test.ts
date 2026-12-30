@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,4 +117,49 @@ test("the planning judge reads each to-do as the agent gets it, with its check",
   const result = await runBench(file, config, config.configurations[0]!, { projectRoot: process.cwd(), environment: {}, council, provider: provider as never });
   assert.equal(result.cases[0]!.actual, "PASS");
   assert.deepEqual(JSON.parse(judged[0]!).requirements, ["Reinstall the tool. Check: Run 'pnpm tool install --yes'."]);
+});
+
+test("a configuration's projectNotes and councilPanelFile reach Council; a panel path outside the project is refused", async () => {
+  const { runBench } = await import("../src/runner.js");
+  const { writeFile } = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "notched-bench-panel-"));
+  try {
+    await writeFile(join(dir, "notched.council.json"), await readFile("notched.council.json", "utf8"));
+    await writeFile(join(dir, "panel.json"), JSON.stringify({ members: [{ persona: "Scope keeper", prompt: "Plan only what was asked.", model: { kind: "balanced" } }], judge: { prompt: "Keep it short.", model: { kind: "strong" } } }));
+    const make = (extra: object) => validateBenchConfig({ ...benchConfig, configurations: [{ ...benchConfig.configurations[0], ...extra }] });
+    assert.match(make({ councilPanelFile: "../panel.json" }).errors.join(" "), /councilPanelFile must be a project-relative JSON path/);
+    const config = make({ projectNotes: "off", councilPanelFile: "panel.json" }).config!;
+    assert.equal(config.configurations[0]!.projectNotes, "off", "projectNotes is kept, not only checked");
+    const seen: Array<{ notes?: string; panel?: { members: Array<{ persona: string }>; judge?: unknown } }> = [];
+    const council = (async (input: { notes?: string }, _root: string, deps: { panel?: never }) => { seen.push({ ...(input.notes ? { notes: input.notes } : {}), ...(deps.panel ? { panel: deps.panel } : {}) }); return { status: "OK", requirements: [{ id: "a", description: "A.", checkMethod: "Look.", mandatory: true }], members: [{ id: "scope-keeper", personality: "Scope keeper", specialty: "From the Profile", model: "panel/seat-model", provider: "openrouter", status: "OK" }], calls: [], totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, durationMs: 1 }, reasons: [] }; }) as never;
+    const provider = { id: "fake", async complete() { return { answer: JSON.stringify({ covered: [true], forbiddenPresent: [false] }), modelId: "judge", providerId: "fake", usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 } }; } };
+    const file = { schemaVersion: "notched.bench/1" as const, suite: "planning" as const, cases: [{ id: "c", prompt: "Do A.", notes: "- pnpm test runs the tests.", mustCover: ["A"], mustNotInclude: ["B"], changeRequested: true }] };
+    const result = await runBench(file, config, config.configurations[0]!, { projectRoot: dir, environment: {}, council, provider: provider as never });
+    assert.ok(result.modelIds.includes("panel/seat-model"), "the models a panel's seats called are recorded");
+    assert.equal(seen[0]!.notes, undefined, "notes off: Council gets no notes");
+    assert.equal(seen[0]!.panel?.members[0]!.persona, "Scope keeper");
+    assert.ok(seen[0]!.panel?.judge);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("planning cases may be held out from optimisation; the full set has 30 cases and exactly 10 held out, and only the 7 made-up ones are public", async () => {
+  const base = { id: "c", prompt: "Do A.", mustCover: ["A"], mustNotInclude: ["B"] };
+  assert.equal(validateCases({ schemaVersion: "notched.bench/1", suite: "planning", cases: [{ ...base, heldOut: true }] }).errors.length, 0);
+  assert.match(validateCases({ schemaVersion: "notched.bench/1", suite: "planning", cases: [{ ...base, heldOut: "yes" }] }).errors.join(" "), /not a valid planning case/);
+  const { loadCases } = await import("../src/cases.js");
+  const file = (name: string) => new URL(`../cases/${name}`, import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+  // The full set is not in the public copy. A new case goes there; planning.json holds
+  // made-up cases only.
+  const shared = await loadCases(file("planning.json"));
+  assert.equal(shared.cases.length, 11);
+  if (!existsSync(file("planning-full.json"))) return;
+  const suite = await loadCases(file("planning-full.json"));
+  assert.deepEqual(suite.cases.slice(0, 11), shared.cases, "both files hold the same 11");
+  const cases = suite.cases as Array<{ heldOut?: boolean; changeRequested?: boolean }>;
+  assert.ok(cases.length >= 28 && cases.length <= 40, `${cases.length} planning cases`);
+  const held = cases.filter((item) => item.heldOut);
+  assert.equal(held.length, 10);
+  assert.ok(held.some((item) => item.changeRequested === false) && held.some((item) => item.changeRequested !== false), "the held-out set has both kinds of prompt");
 });

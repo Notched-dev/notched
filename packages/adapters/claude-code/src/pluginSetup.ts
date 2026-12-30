@@ -97,6 +97,8 @@ export interface PluginState {
   autoModels?: boolean;
   /** The plugin's folder, so the command and the dashboard can find the plugin's files. */
   pluginRoot: string;
+  /** The user has seen the first session's hello on this machine. */
+  welcomed?: boolean;
 }
 
 /**
@@ -106,10 +108,10 @@ export interface PluginState {
 export async function recordPluginState(state: Omit<PluginState, "schema" | "seenAt">, at: Date, environment?: NodeJS.ProcessEnv): Promise<void> {
   const previous = await readPluginState(environment);
   const sameDay = previous && previous.seenAt.slice(0, 10) === at.toISOString().slice(0, 10);
-  if (previous && sameDay && previous.pluginSettings.join() === state.pluginSettings.join() && previous.autoModels === state.autoModels && previous.pluginRoot === state.pluginRoot) return;
+  if (previous && sameDay && previous.pluginSettings.join() === state.pluginSettings.join() && previous.autoModels === state.autoModels && previous.pluginRoot === state.pluginRoot && (previous.welcomed || !state.welcomed)) return;
   const path = join(notchedHome(environment), PLUGIN_STATE_FILE);
   await mkdir(notchedHome(environment), { recursive: true });
-  await writeFile(path, `${JSON.stringify({ schema: PLUGIN_STATE_SCHEMA, seenAt: at.toISOString(), ...state }, null, 2)}\n`, "utf8");
+  await writeFile(path, `${JSON.stringify({ schema: PLUGIN_STATE_SCHEMA, seenAt: at.toISOString(), ...(previous?.welcomed ? { welcomed: true } : {}), ...state }, null, 2)}\n`, "utf8");
 }
 
 export async function readPluginState(environment?: NodeJS.ProcessEnv): Promise<PluginState | undefined> {

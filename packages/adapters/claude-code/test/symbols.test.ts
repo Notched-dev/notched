@@ -47,7 +47,7 @@ test("in a real repository: a changed function lists its callers elsewhere, a re
     const start = (await workingTreeFingerprint(dir, state))!;
     writeFileSync(join(dir, "src", "cart.js"), "export function total(cart, codes) {\n  return cart.sum - codes.length;\n}\n");
     const now = (await workingTreeFingerprint(dir, state))!;
-    const changes = (await symbolChanges(dir, start, now))!;
+    const changes = (await symbolChanges(dir, start, now, { timeoutMs: 60_000 }))!; // what it finds, not how fast
     const byName = Object.fromEntries(changes.map((item) => [item.name, item]));
     assert.equal(byName.applyCode?.kind, "removed");
     assert.deepEqual(byName.applyCode?.uses.map((use) => `${use.path}:${use.line}`), ["src/checkout.js:1", "src/checkout.js:3"]);
@@ -55,9 +55,24 @@ test("in a real repository: a changed function lists its callers elsewhere, a re
     assert.deepEqual(byName.total?.uses.map((use) => `${use.path}:${use.line}`), ["src/checkout.js:1", "src/checkout.js:2"], "its own definition is not a use");
     const text = describeSymbolChanges(changes);
     assert.match(text, /removed function applyCode \(src\/cart\.js, was lines 5-7\); still named at:\n {4}src\/checkout\.js:1:/);
+    // Out of time: it cannot tell, or says it did not search; never "named nowhere else".
+    const late = await symbolChanges(dir, start, now, { timeoutMs: -1 });
+    assert.ok(late === undefined || (late.length > 0 && late.every((item) => item.notSearched)), JSON.stringify(late));
+    if (late) assert.doesNotMatch(describeSymbolChanges(late), /nowhere else/);
+    // The same when git was in time but this process was too busy to read it before the limit.
+    const busy = symbolChanges(dir, start, now, { timeoutMs: -1 });
+    for (const until = Date.now() + 1_500; Date.now() < until; );
+    assert.equal(await busy, undefined, "cut-off output is not 'nothing changed'");
     assert.deepEqual(await symbolChanges(dir, now, now), []);
     assert.equal(await symbolChanges(dir, "not-a-tree", now), undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("'named nowhere else' is only said after a finished search", () => {
+  const item = { kind: "removed" as const, name: "applyCode", symbol: "function" as const, path: "src/cart.js", startLine: 5, endLine: 7, uses: [], moreUses: false };
+  assert.match(describeSymbolChanges([item]), /named nowhere else/);
+  assert.match(describeSymbolChanges([{ ...item, notSearched: true }]), /not searched/);
+  assert.doesNotMatch(describeSymbolChanges([{ ...item, notSearched: true }]), /nowhere else/);
 });

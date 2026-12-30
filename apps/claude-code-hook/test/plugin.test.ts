@@ -73,7 +73,7 @@ test("as a plugin alone, the hook sets up defaults and records whether the plugi
     environment.CLAUDE_PLUGIN_OPTION_OPENROUTER_API_KEY = "dummy-plugin-key";
     const said: string[] = [];
     assert.equal(await pluginStepsAside(event("SessionStart", project), (json) => said.push(json), environment), false);
-    assert.deepEqual(said, []);
+    assert.equal(said.length, 1, "only the first session's hello");
     const state = await readPluginState(environment);
     assert.equal(state?.keyInPluginSettings, true);
     assert.deepEqual(state?.pluginSettings, ["OPENROUTER_API_KEY"]);
@@ -144,4 +144,28 @@ test("every plugin build but a release has its own version, so Claude Code's /pl
   assert.equal(pluginVersion({ base: "0.1.0", commit: "f1e7e9b0123", clean: false, tagged: true, now }), "0.1.0-dev.202612081530.f1e7e9b", "uncommitted changes are not a release");
   assert.notEqual(pluginVersion({ base: "0.1.0", commit: "f1e7e9b0123", clean: false, tagged: false, now: new Date("2026-12-08T15:31:00Z") }), pluginVersion({ base: "0.1.0", commit: "f1e7e9b0123", clean: false, tagged: false, now }), "two builds a minute apart differ");
   assert.equal(pluginVersion({ base: "0.1.0", clean: false, tagged: false, now }), "0.1.0-dev.202612081530", "outside git");
+});
+
+test("the plugin's first session says once that Notched is on and what it runs here, and says so when there is nothing to run", async () => {
+  const hello = async (files: Record<string, string>) => {
+    const { environment, project, cleanup } = scratch();
+    try {
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(project, name), text);
+      const said: string[] = [];
+      const say = (json: string) => said.push((JSON.parse(json) as { systemMessage: string }).systemMessage);
+      await pluginStepsAside(event("UserPromptSubmit", project), say, environment);
+      assert.deepEqual(said, [], "a prompt that comes first does not use it up");
+      for (let session = 0; session < 3; session += 1) await pluginStepsAside(event("SessionStart", project), say, environment);
+      // A changed plugin setting rewrites the plugin's record; the hello stays said.
+      environment.CLAUDE_PLUGIN_OPTION_GEMINI_API_KEY = "dummy";
+      await pluginStepsAside(event("SessionStart", project), say, environment);
+      assert.equal(said.length, 1);
+      return said[0]!;
+    } finally {
+      cleanup();
+    }
+  };
+  assert.match(await hello({ "package.json": JSON.stringify({ scripts: { test: "node --test" } }) }), /^Notched is on\. When Claude says it is done here, Notched first runs npm run test\. If that fails, Claude goes back to work\./);
+  assert.match(await hello({}), /It found none in this project, so there is nothing to check here yet/);
+  assert.match(await hello({ "notched.config.json": "{ broken" }), /notched\.config\.json cannot be read/);
 });

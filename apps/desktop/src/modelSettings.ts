@@ -149,7 +149,7 @@ export const modelSettingsRoutes: ScreenRoutes = async (url, method, request, re
       token,
       changes: [
         `Save Supervisor settings in ${path}.`,
-        `Final review (Strict): ${PROVIDERS[config.provider].name}, ${config.model}.`,
+        `Final review (Notch 3): ${PROVIDERS[config.provider].name}, ${config.model}.`,
         `Profiles that ask for a model kind: ${(["fast", "balanced", "strong"] as const).map((kind) => `${kind} ${config.kinds?.[kind] ?? `${config.model} (the model above)`}`).join(", ")}.`,
         `Budget per review: ${config.budgets.maxTotalTokens} tokens, $${config.budgets.maxCostUsd}, ${Math.round(config.budgets.maxTimeMs / 1000)} s.`,
       ],

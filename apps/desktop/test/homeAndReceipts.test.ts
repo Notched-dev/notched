@@ -113,7 +113,7 @@ test("/api/home: a Council that never reached a model (no key) adds no planning 
   // What Council writes when the OpenRouter key is missing (as seen on a fresh install): skipped, no calls, the quick
   // check failed before calling anything.
   writeFileSync(join(councilDir, `${runId}.json`), JSON.stringify({
-    schema: "notched.council-run/1", runId, status: "SKIPPED", requirements: [], members: [], calls: [],
+    schema: "notched.claude-code.council/1", runId, status: "SKIPPED", requirements: [], members: [], calls: [],
     totals: { inputTokens: 0, outputTokens: 0, totalTokens: 0, durationMs: 3 },
     triage: { status: "FAILED", decision: null, probability: null, threshold: 0.85, providerId: "openrouter", configuredModelId: "google/gemini-3.1-flash-lite", answeredModelId: null, inputTokens: 0, outputTokens: 0, costStatus: "NOT_REPORTED", durationMs: 1, reason: "Jev key is unavailable." },
     reasons: ["Missing provider key for: openrouter."],
@@ -125,4 +125,41 @@ test("/api/home: a Council that never reached a model (no key) adds no planning 
   assert.equal(cost.callsWithoutCost, 0, "no call was made, so none went unpriced");
   assert.equal(cost.councilRuns, 0, "a skipped Council is not a planning time");
   assert.equal(cost.councilMedianSeconds, null);
+});
+
+test("/api/home: a call on Notched Hosted is never counted as the user's own key", async () => {
+  const mixed = scratchProject(world, "mixed");
+  const { runId } = await writeRun(mixed, "s10", { startedAt: new Date(Date.now() - 2 * 60_000), gate: { blocks: 0, lastVerdict: "PASS", reasons: [] } });
+  const councilDir = join(mixed, ".notched", "claude-code", "council");
+  mkdirSync(councilDir, { recursive: true });
+  const member = (memberId: string, more: object) => ({ memberId, attempt: 1, configuredModelId: "m", answeredModelId: "m", durationMs: 5, ...more });
+  writeFileSync(join(councilDir, `${runId}.json`), JSON.stringify({
+    schema: "notched.claude-code.council/1", runId, status: "NOT_NEEDED", requirements: [], members: [],
+    calls: [member("a", { providerId: "hosted", allowanceShare: 0.001 }), member("b", { providerId: "openrouter", inputTokens: 1, outputTokens: 1, costUsd: 0.25 }), member("c", { providerId: "openai", inputTokens: 1, outputTokens: 1 })],
+    totals: { inputTokens: 2, outputTokens: 2, totalTokens: 4, durationMs: 3 }, reasons: [],
+  }));
+  await recordProjectSeen(mixed, new Date());
+  for (const period of ["7d", "30d"]) {
+    const result = await call(homeRoutes, makeHelpers(mixed, world.repo), "GET", `/api/home?period=${period}`);
+    const { userPaidUsd, callsWithCost, callsWithoutCost, hostedCalls } = (result.body as { cost: Record<string, number> }).cost;
+    assert.deepEqual({ userPaidUsd, callsWithCost, callsWithoutCost, hostedCalls }, { userPaidUsd: 0.25, callsWithCost: 1, callsWithoutCost: 1, hostedCalls: 1 }, period);
+  }
+});
+
+test("/api/home?quick=1 answers from memory, says so, and every period is ready after the first; without it the numbers are read again", async () => {
+  const helpers = makeHelpers(project, world.repo);
+  const ask = async (query: string) => (await call(homeRoutes, helpers, "GET", `/api/home?${query}`)).body as { remembered?: boolean; period: string; totals: { tasks: number } };
+  await ask("period=7d");
+  await ask("period=7d&quick=1");
+  const deadline = Date.now() + 10_000;
+  const ready = async (period: string) => (await ask(`period=${period}&quick=1`)).remembered === true;
+  while (!(await ready("all")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  const before = await ask("period=7d&quick=1");
+  assert.equal(before.remembered, true);
+  await writeRun(project, "s1", { startedAt: new Date(), gate: { blocks: 0, lastVerdict: "SKIPPED", reasons: [] } });
+  assert.equal((await ask("period=7d&quick=1")).totals.tasks, before.totals.tasks, "memory");
+  const fresh = await ask("period=7d");
+  assert.equal(fresh.remembered, undefined);
+  assert.equal(fresh.totals.tasks, before.totals.tasks + 1, "read again");
+  assert.equal((await ask("period=7d&quick=1")).totals.tasks, fresh.totals.tasks, "and remembered");
 });

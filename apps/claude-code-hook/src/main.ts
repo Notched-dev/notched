@@ -35,6 +35,7 @@ import { createJevProbe } from "./jevProbe.js";
 import { createSteering } from "./steer.js";
 import { createProfileGuidance } from "./flowRun.js";
 import { hookProjectRoot, isPromptEvent, pluginStepsAside, projectHasOwnNotchedHooks } from "./machine.js";
+import { powerAnswer } from "./power.js";
 import { isNonProjectFolder, recordProjectSeen } from "@notched/home";
 import { runCheckEditions } from "./checkEditions.js";
 import { BACKGROUND_PLAN_FLAG, runBackgroundPlan, startBackgroundPlan } from "./backgroundPlanner.js";
@@ -55,7 +56,17 @@ async function main(): Promise<void> {
     const root = hookProjectRoot(stdin);
     if (root && (isNonProjectFolder(root) || (await projectHasOwnNotchedHooks(root)))) return;
   }
-  if (parsed.extra["--plugin"] !== undefined && (await pluginStepsAside(stdin, (json) => process.stdout.write(json)))) return;
+  // Switched off on this machine: nothing below runs.
+  const power = await powerAnswer(stdin, { plugin: parsed.extra["--plugin"] !== undefined });
+  if (power !== undefined) {
+    if (power) process.stdout.write(power);
+    return;
+  }
+  let said: string | undefined;
+  if (parsed.extra["--plugin"] !== undefined && (await pluginStepsAside(stdin, (json) => { said = json; }))) {
+    if (said) process.stdout.write(said);
+    return;
+  }
   // Remember where Notched runs, for Desktop's Projects screen (folder and time only).
   const promptRoot = isPromptEvent(stdin) ? hookProjectRoot(stdin) : undefined;
   if (promptRoot && !isNonProjectFolder(promptRoot)) await recordProjectSeen(promptRoot);
@@ -74,6 +85,8 @@ async function main(): Promise<void> {
   const steer = createSteering();
   await runHookProcess(stdin, {
     ...parsed.options,
+    // One JSON answer per hook run: the hello goes out together with whatever else this session's start says.
+    ...(said ? { sessionNotice: (JSON.parse(said) as { systemMessage: string }).systemMessage } : {}),
     stopGate: createCoreStopGate({ gateEveryStop: parsed.extra["--gate-every-stop"] !== undefined }),
     ...(max !== undefined ? { maxGateBlocks: Number(max) } : {}),
     setupRun: createProfileSetup(),

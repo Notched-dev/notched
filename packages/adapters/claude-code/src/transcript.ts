@@ -1,4 +1,5 @@
-import { open } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
+import { isNotchedHookCommand } from "./install.js";
 import { isRecord } from "./hookInput.js";
 
 /**
@@ -164,6 +165,53 @@ export async function lastCall(transcriptPath: string, maxBytes = 1024 * 1024): 
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Notched hook calls of one run that failed or timed out, by the moment they were for. */
+export interface MissedHookCalls { beforeTool: number; afterTool: number; other: number; /** The run began before the part of the transcript that was read, so there may be more. */ atLeast: boolean }
+
+/** The plugin's launcher, as Claude Code records it: the plugin's folder is still a variable, so Notched is not in it. */
+const PLUGIN_COMMAND = /scripts\/hook\.sh"? --plugin/;
+
+/**
+ * Counts Notched's own hook calls that Claude Code recorded as failed or timed out since `since`. Such a call lets the
+ * tool call proceed, so Notched did not watch it. Observed in Claude Code 2.1 (undocumented, so best effort): an
+ * attachment "hook_non_blocking_error", or "hook_cancelled" with `timedOut`. A call the user interrupted is not
+ * counted. Subagents have transcripts of their own, which are not read. Undefined when the transcript cannot be read.
+ */
+export async function missedHookCalls(transcriptPath: string, since: string, maxBytes = 16 * 1024 * 1024): Promise<MissedHookCalls | undefined> {
+  const tail = await readTail(transcriptPath, maxBytes);
+  const from = Date.parse(since);
+  if (tail === undefined || Number.isNaN(from)) return undefined;
+  const found: MissedHookCalls = { beforeTool: 0, afterTool: 0, other: 0, atLeast: false };
+  const seen = new Set<string>();
+  const lines = tail.split("\n");
+  const first = /"timestamp":"([^"]+)"/.exec(lines.find((line) => line.includes('"timestamp":"')) ?? "")?.[1];
+  found.atLeast = (await stat(transcriptPath)).size > maxBytes && first !== undefined && Date.parse(first) > from;
+  for (const line of lines) {
+    if (!line.includes('"hook_non_blocking_error"') && !line.includes('"hook_cancelled"')) continue;
+    let value: unknown;
+    try { value = JSON.parse(line); } catch { continue; }
+    if (!isObject(value) || typeof value.timestamp !== "string" || !(Date.parse(value.timestamp) >= from) || !isObject(value.attachment)) continue;
+    const { type, hookEvent, toolUseID, command, timedOut } = value.attachment;
+    if (type !== "hook_non_blocking_error" && !(type === "hook_cancelled" && timedOut === true)) continue;
+    if (typeof command !== "string" || !(isNotchedHookCommand(command) || PLUGIN_COMMAND.test(command))) continue;
+    const key = `${String(hookEvent)}:${String(toolUseID)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (hookEvent === "PreToolUse") found.beforeTool += 1;
+    else if (hookEvent === "PostToolUse") found.afterTool += 1;
+    else found.other += 1;
+  }
+  return found;
+}
+
+/** The receipt's sentence for missed hook calls; undefined when there were none. */
+export function missedHooksLimitation(missed: MissedHookCalls | undefined): string | undefined {
+  const total = missed ? missed.beforeTool + missed.afterTool + missed.other : 0;
+  if (!missed || total === 0) return undefined;
+  const parts = [[missed.beforeTool, "before a tool call"], [missed.afterTool, "after a tool call"], [missed.other, "at another moment"]].filter(([count]) => count !== 0).map(([count, when]) => `${count} ${when}`);
+  return `Notched's own hook failed or ran out of time ${missed.atLeast ? "at least " : ""}${total} time${total === 1 ? "" : "s"} during this run (${parts.join(", ")}), so Notched did not watch those moments.`;
 }
 
 async function readTail(path: string, maxBytes: number): Promise<string | undefined> {

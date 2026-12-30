@@ -31,6 +31,7 @@ export class OpenRouterProvider implements ModelProvider {
         model: input.model,
         messages: input.messages,
         max_tokens: input.maxOutputTokens,
+        ...(input.thinking ? { reasoning: { effort: input.thinking } } : {}),
         ...((this.options.routing ?? "latency") === "default" ? {} : { provider: { sort: this.options.routing ?? "latency" } }),
         ...(input.jsonSchema ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}),
       }),

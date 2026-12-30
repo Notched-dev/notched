@@ -27,7 +27,7 @@ hook and Desktop's server find each other exactly as in a release, plus:
 | `hooks/hooks.json` | The same events, matchers and timeouts as `notched install` (a test keeps them equal), with `--plugin` |
 | `scripts/hook.sh` | Runs the hook on Node; without Node 22+, the session's start says so once and Notched stays out of the way |
 | `scripts/notched-plugin.mjs` | The commands below |
-| `commands/*.md` | `/notched:status`, `/notched:light`, `/notched:standard`, `/notched:strict`, `/notched:open` |
+| `commands/*.md` | `/notched:status`, `/notched:light`, `/notched:standard`, `/notched:strict`, `/notched:open`, `/notched:skip`, `/notched:off`, `/notched:on` (only you can use these, not the agent) |
 | `apps/desktop/dist`, `apps/desktop/public` | Desktop's local server and screens, for `/notched:open` |
 
 ## What it does
@@ -56,6 +56,8 @@ hook and Desktop's server find each other exactly as in a release, plus:
   (the project's own checks, no model calls) unless every provider those settings name has its key, then General's
   default (Standard). With models following the keys, any one supported key gives Standard. Nothing that
   exists is replaced.
+- **Hello.** The plugin's first session on a machine tells the user, once, that Notched is on and which checks it runs in
+  this project. The lines at the end of a run are in [How Notched works with Claude Code](claude-code-adapter.md).
 - **Installed twice.** Where `notched install` hooks are also in Claude Code's user settings, the plugin's hooks do
   nothing, and the session's start tells the user once how to keep only one. It also steps aside wherever `--machine`
   does: the home folder, a drive root, `~/.notched`, and projects with their own Notched hooks.

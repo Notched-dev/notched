@@ -6,14 +6,14 @@ import { completeLocalRun, evaluatePreflight, prepareLocalRun, type LocalRunRepo
 import { clearMachineProjectChoice, listLibrary, PROJECT_PROFILE_FILE, readEditionChoice, projectProfileFileText, resolveProfileSelection, writeMachineDefaultChoice, writeMachineProjectChoice, validateProfilePackage, isProfilePackageV2, validateProfilePackageV2, type LibraryEntry, type ProfilePackage, type ProfileSelectionRequest } from "@notched/profiles";
 import { applyModelSource, pickEdition, planModelSource, readModelSource } from "@notched/picker";
 import { createLocalReceipt, receiptEnvelopeV2FromLocal, ed25519Verifier, receiptV2JsonSchema, verifyLocalReceipt, verifyReceiptV2, type LocalReceiptEnvelope } from "@notched/receipts";
-import { councilContextLines, detectProjectFacts, loadCouncilConfig, runCouncil, type CouncilInput } from "@notched/council";
+import { councilContextLines, detectProjectFacts, loadCouncilConfig, plannerThinkingPath, readPlannerThinking, runCouncil, writePlannerThinking, type CouncilInput } from "@notched/council";
 import { loadCases, loadBenchConfig, runBench, estimateCost, selectBenchConfiguration, writeBenchResults, loadProfileBenchTasks, verifyProfileBenchTasks, estimateProfileBench, loadProfileBenchEditions, resolveProfileBenchSelectors, runProfileBenchLive, planResearch, runResearch, researchTables, researchResultName, suiteName } from "@notched/bench";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readProfileFileSnapshot, writeProfileFileIfUnchanged } from "./profilePick.js";
-import { applyInstall, askInstalledHookEditions, cannotRunLine, notchedHooks, planInstall, readReplyStyle, replyStylePath, writeReplyStyle, readContextGuard, contextGuardPath, writeContextGuard, readPluginState, type ContextGuardLevel } from "@notched/adapter-claude-code";
+import { applyInstall, askInstalledHookEditions, cannotRunLine, notchedHooks, planInstall, readReplyStyle, replyStylePath, writeReplyStyle, readContextGuard, contextGuardPath, writeContextGuard, readPluginState, describeMistakes, readMistakes, setMistakeState, type ContextGuardLevel } from "@notched/adapter-claude-code";
 import { editionInCurrentProfile, findEdition } from "./findEdition.js";
 import { checkProfiles, describeProfileCheck } from "./profileCheck.js";
 import { diagnose } from "./doctor.js";
@@ -22,7 +22,7 @@ import { runResearchCaptureCommand } from "./researchCapture.js";
 import { applyKindChange, describeSupervisorKinds, planKindChange, readSupervisorKinds } from "./models.js";
 import { SUPERVISOR_CONFIG_FILE } from "@notched/supervisor";
 import { inCommandWording, installationRoot } from "./installRoot.js";
-import { notchedHome, readSeenProjects } from "@notched/home";
+import { notchedHome, notchedIsOn, powerLine, readSeenProjects, switchNotched } from "@notched/home";
 import { editionNeeds } from "@notched/picker";
 
 function arg(name: string): string | undefined {
@@ -176,7 +176,7 @@ async function main(): Promise<void> {
         const edition = profile?.editions.find((item) => item.intensityId === selected.selection.intensityId);
         // A live run needs the edition to run here now: a setup gap (needs-setup) is not enough.
         if (edition?.state === "runs") return { ok: true };
-        return { ok: false, reason: edition?.reason ?? edition?.setupNote ?? "The CLI Profile preflight could not confirm this exact Profile and strictness level." };
+        return { ok: false, reason: edition?.reason ?? edition?.setupNote ?? "The CLI Profile preflight could not confirm this exact Profile and notch." };
       },
     });
     process.stdout.write(`${JSON.stringify({ reportPath: result.reportPath ?? null, stoppedReason: result.stoppedReason ?? null, summary: result.summary ?? null, runs: result.runs.map((run) => ({ taskId: run.taskId, edition: run.edition, repetition: run.repetition, status: run.status, hiddenOracle: run.hiddenOracle, wallTimeMs: run.wallTimeMs, agentCostUsd: run.agent.costUsd ?? null, notchedCostUsd: run.notched.council.costUsd === undefined || run.notched.supervisorModel.costUsd === undefined ? null : run.notched.council.costUsd + run.notched.supervisorModel.costUsd })) }, null, 2)}\n`);
@@ -282,6 +282,20 @@ async function main(): Promise<void> {
   }
 
   // `notched doctor`: what Notched will do in this project and why. Never prints keys.
+  // `notched mistakes [confirm|reject <id>]`: what agents said Notched got wrong, on this computer.
+  if (area === "mistakes") {
+    if (command === undefined) {
+      process.stdout.write(`${describeMistakes(await readMistakes()).join("\n")}\n`);
+      return;
+    }
+    const id = process.argv[4];
+    if ((command !== "confirm" && command !== "reject") || !id) throw new Error("Use: notched mistakes [confirm <id> | reject <id>]");
+    const state = command === "confirm" ? "confirmed" : "rejected";
+    if (!(await setMistakeState(id, state))) throw new Error(`No recorded mistake has the id '${id}'. See: notched mistakes`);
+    process.stdout.write(`${id} is now ${state}.\n`);
+    return;
+  }
+
   if (area === "doctor") {
     const projectRoot = resolve(arg("--project") ?? process.cwd());
     const marks = { ok: "ok  ", warn: "note", problem: "FIX " } as const;
@@ -309,6 +323,26 @@ async function main(): Promise<void> {
     if (command !== "concise" && command !== "normal") throw new Error("Use: notched replies [concise|normal]");
     const path = await writeReplyStyle(command);
     process.stdout.write(`Replies: ${command}. Saved in ${path}. It applies from the next new session, /clear or compaction.\n`);
+    return;
+  }
+
+  // `notched off` and `notched on`: the switch for this whole machine, the same one as in Desktop.
+  if (area === "off" || area === "on") {
+    if (command !== undefined) throw new Error(`Use: notched ${area}. It switches Notched ${area} for every project on this computer.`);
+    await switchNotched(area === "on");
+    process.stdout.write(`${powerLine(await notchedIsOn())}${area === "off" ? " Switch it on with: notched on" : ""}\n`);
+    return;
+  }
+
+  // `notched thinking [low|normal]`: how long Council's planning members think, on this machine (see council/thinking.ts).
+  if (area === "thinking") {
+    if (command === undefined) {
+      process.stdout.write(`Planner thinking: ${await readPlannerThinking()}. File: ${plannerThinkingPath()}\nChange it with: notched thinking low | normal\n`);
+      return;
+    }
+    if (command !== "low" && command !== "normal") throw new Error("Use: notched thinking [low|normal]");
+    const path = await writePlannerThinking(command);
+    process.stdout.write(`Planner thinking: ${command}. Saved in ${path}. It applies from the next prompt, to planning models called through OpenRouter.\n`);
     return;
   }
 
@@ -411,10 +445,10 @@ async function main(): Promise<void> {
         process.stdout.write(`  ${event}: ${command}\n`);
       }
     }
-    for (const file of plan.machineFiles) process.stdout.write(`- ${file.path}: ${file.action === "keep" ? "already there, kept" : file.from ? `create from ${file.from}` : `create (default Profile: General${file.edition ? ` ${file.edition.version}` : ""} · Standard)`}\n`);
+    for (const file of plan.machineFiles) process.stdout.write(`- ${file.path}: ${file.action === "keep" ? "already there, kept" : file.from ? `create from ${file.from}` : `create (default Profile: General${file.edition ? ` ${file.edition.version}` : ""} · Notch 2)`}\n`);
     if (plan.hookCopy) process.stdout.write(`- ${plan.hookCopy.to}: copy the built hook from ${plan.hookCopy.from} (what runs in your projects; a newer Notched changes it only when you run install again)\n`);
     for (const warning of plan.duplicateWarnings) process.stdout.write(`! ${warning}\n`);
-    if (!remove) process.stdout.write(inCommandWording("Once you add a key, Notched sends prompts (and, with Strict, diffs and check output) from every project you open to the model providers in these settings. `pnpm notched doctor` in a project shows exactly what goes where. Notched stays out of sessions opened in your home folder itself or at a drive root.\n"));
+    if (!remove) process.stdout.write(inCommandWording("Once you add a key, Notched sends prompts (and, at Notch 3, diffs and check output) from every project you open to the model providers in these settings. `pnpm notched doctor` in a project shows exactly what goes where. Notched stays out of sessions opened in your home folder itself or at a drive root.\n"));
     if (!process.argv.includes("--yes")) {
       process.stdout.write("Nothing written. Run again with --yes to apply.\n");
       return;
@@ -587,19 +621,21 @@ const HELP = `Notched plans, watches and checks your coding agent's work, on thi
 Getting started
   pnpm notched install            Connect Claude Code for every project (shows the change; add --yes to apply)
   pnpm notched doctor             What Notched will do in this project, what is missing, and what is sent where
-  pnpm notched use <profile>      Choose a Profile and strictness level, e.g. notched/general-strict (--yes to apply)
+  pnpm notched use <profile>      Choose a Profile and notch, e.g. notched/general-strict (--yes to apply)
   pnpm notched profile pick       Which Profile fits this project, and why
 
 Everyday
+  pnpm notched off                Switch Notched off on this computer, for every project; "notched on" switches it on
   pnpm notched projects           Projects Notched has run in, and the Profile each uses
   pnpm notched models             Your own keys or Notched Hosted, and the models in use (models use <own|hosted>)
   pnpm notched replies concise    Ask the agent for shorter replies (fewer tokens); "replies normal" turns it off
+  pnpm notched thinking low       Faster plans: the planning models think less; "thinking normal" turns it off
   pnpm notched status             Which edition runs here, whether a key is found, how Claude Code is connected
-  pnpm notched context-guardForks and idle prompts in a large context: off, normal (default) or strict
+  pnpm notched context-guard  Forks and idle prompts in a large context: off, normal (default) or strict
   pnpm notched receipt verify     Check a receipt file (--input <file>)
   pnpm notched install --remove   Take Notched's hooks out of Claude Code (shows the change; add --yes to apply)
 
-More: profile validate|check, research capture|captures|show|purge, council run, gate evaluate, preflight evaluate,
+More: profile validate|check, research capture|captures|show|purge|run, council run, gate evaluate, preflight evaluate,
 receipt create|schema, bench run, profile-bench verify|estimate, adapter codex describe, local complete.
 Desktop shows the same on screen: runs, receipts, the Library, connections and settings.
 `;

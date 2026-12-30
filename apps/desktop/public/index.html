@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./views/edition.css" />
   <link rel="stylesheet" href="./views/overview.css" />
   <link rel="stylesheet" href="./views/runs.css" />
+  <link rel="stylesheet" href="./views/chicken.css" />
   <link rel="stylesheet" href="./views/library.css" />
   <link rel="stylesheet" href="./views/settings.css" />
   <link rel="stylesheet" href="./views/connections.css" />
@@ -22,6 +23,10 @@
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect width="32" height="32" rx="7" fill="#0F1B30"/><path d="M7 6H15V9L11 12L15 15V17L11 20L15 23V26H7Z" fill="#F2EDE4"/><path d="M25 6H17V9L21 12L17 15V17L21 20L17 23V26H25Z" fill="#5B8DEF"/></svg>
         <strong>Notched</strong>
       </div>
+      <button id="power" class="power" type="button" role="switch" aria-checked="true" aria-label="Notched" hidden>
+        <span class="power-track" aria-hidden="true"><span class="power-knob"></span></span>
+        <span id="power-text" class="power-text"></span>
+      </button>
       <nav id="nav" class="nav" aria-label="Main"></nav>
     </aside>
     <main class="main">

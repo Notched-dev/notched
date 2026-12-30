@@ -1,4 +1,9 @@
 const MIN_RETAINED_BLOCK_CHARACTERS = 160;
+/**
+ * The most of a budget that sizes the request and conversation. A budget above it is room for the answers: when the text
+ * grew with every raise, each raise used up part of itself.
+ */
+const SOURCE_BUDGET_TOKENS = 16_000;
 
 export interface CouncilInputFitting {
   originalPromptCharacters: number;
@@ -23,7 +28,8 @@ export function fitCouncilInput(input: { prompt: string; context?: string }, max
   const originalContextCharacters = input.context?.length ?? 0;
   const callCount = 4 + (hasTriage ? 1 : 0);
   // Reserve 60% of the Council token budget for system prompts, member output, retry/merge overhead and estimation error.
-  const estimatedSourceCharacterLimit = Math.max(64, Math.floor((maxTotalTokens * 0.4 / callCount) * 4));
+  const characters = (tokens: number) => Math.max(64, Math.floor((tokens * 0.4 / callCount) * 4));
+  const estimatedSourceCharacterLimit = characters(Math.min(maxTotalTokens, SOURCE_BUDGET_TOKENS));
   let prompt = input.prompt;
   let context = input.context ?? "";
   let conversationMessagesDropped = 0;
@@ -59,7 +65,8 @@ export function fitCouncilInput(input: { prompt: string; context?: string }, max
     context = shortened.text;
   }
 
-  const fits = prompt.length + context.length <= estimatedSourceCharacterLimit;
+  // What cannot be shortened (the user's own long request) may use the whole budget's share before it is refused.
+  const fits = prompt.length + context.length <= characters(maxTotalTokens);
   const fitting: CouncilInputFitting = {
     originalPromptCharacters,
     fittedPromptCharacters: prompt.length,

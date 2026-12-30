@@ -4,14 +4,15 @@ import { join, resolve } from "node:path";
 import { canonicalizeJson } from "@notched/contracts";
 import { FILE_TOOL_PATH_FIELDS, isRecord, parseHookInput, type HookEventName, type HookInput } from "./hookInput.js";
 import { ENV_TEMPLATES, isEnvWildcard, matchProtectedPath } from "./protectedPaths.js";
-import { RunStore, safeFileName, type InterceptedRun, type RunEndingReceipt, type RunEndReason, type RunSetup } from "./run.js";
+import { mergeCaught, RunStore, safeFileName, type CaughtLook, type InterceptedRun, type RunEndingReceipt, type RunEndReason, type RunSetup } from "./run.js";
 import { workingTreeFingerprint } from "./tree.js";
-import { recordHookCrash, type HookCrashStage } from "./crashLog.js";
+import { readHookBuild, recordHookCrash, type HookCrashStage } from "./crashLog.js";
+import { recordMistakes } from "./mistakes.js";
 import { keepPromptForResearch } from "./researchCapture.js";
-import { contextTokens, isMidTurnMessage } from "./transcript.js";
+import { contextTokens, isMidTurnMessage, missedHookCalls, type MissedHookCalls } from "./transcript.js";
 import { CONCISE_REPLIES_LINE, readReplyStyle, startsFreshContext, type ReplyStyle } from "./replyStyle.js";
 import { checkFork, checkIdlePrompt, isFork, readContextGuard, type ContextGuardLevel, type ContextGuardLimits } from "./contextGuard.js";
-import { requirementContextLines, type PlannedRequirement } from "./report.js";
+import { NOTCHED_WRONG_SENTENCE, REPORT_SCHEMA, reportPath, requirementContextLines, type PlannedRequirement } from "./report.js";
 import { readBackgroundPlan } from "./backgroundPlan.js";
 
 /**
@@ -47,6 +48,8 @@ export interface PlanContext {
 export interface PlanOutcome {
   requirements: PlannedRequirement[];
   contextLines?: string[];
+  /** For a message that joined the run: to-dos of the run it changed, each with the planned to-do that takes its place. */
+  replaces?: ReadonlyArray<{ oldId: string; newId: string }>;
   background?: true;
 }
 
@@ -151,6 +154,8 @@ export interface HookOptions {
   contextHint?: ContextHint | false;
   /** The reply style to ask for at each fresh context (see replyStyle.ts). Default: the machine's notched.replies.json. */
   replyStyle?: ReplyStyle | (() => Promise<ReplyStyle>);
+  /** SessionStart: a message for the user only, shown with this session's start (the plugin's first hello). */
+  sessionNotice?: string;
   /**
    * The context guard (see contextGuard.ts): stops a fork once in a large context, and tells the user (normal) or stops
    * once (strict) a prompt after an idle hour in a large context. Default: the machine's notched.context.json, else
@@ -194,6 +199,8 @@ export interface StopGateContext {
    * never means unchanged.
    */
   workingTree: { atStart?: string; atStop?: string };
+  /** Notched's own hook calls that failed or timed out during this run; undefined when the transcript cannot tell. */
+  missedHooks?: MissedHookCalls;
 }
 
 export interface StopGateOutcome {
@@ -213,6 +220,23 @@ export interface StopGateOutcome {
    * stop after one block with the same result, so it reports instead of waiting out someone else's unfinished work.
    */
   othersOnly?: boolean;
+  /**
+   * Everything still missing is a check the Profile requires and this project does not have. Only the user can settle
+   * that (add the check, or choose another Profile), so the agent is told once, passes it on, and may stop. The
+   * verdict is unchanged: it is never a PASS.
+   */
+  setupOnly?: boolean;
+  /**
+   * On a PASS or SKIPPED: something the result does not cover that the agent must put right or tell the user. Each key holds
+   * the stop once per run; the verdict is unchanged.
+   */
+  tellOnce?: Array<{ key: string; text: string }>;
+  /** What Notched itself saw done to the tests and checks; absent when it did not look or could not compare. */
+  saw?: CaughtLook[];
+  /** The commands of the project's own checks that ran and passed at this stop, for the line the user sees. */
+  passedChecks?: string[];
+  /** Files changed, but the project has no check to run: the user is told once per session. */
+  nothingToCheck?: boolean;
 }
 
 export interface HookEventRecord {
@@ -338,10 +362,12 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
   const at = options.now?.() ?? new Date();
   const problems: string[] = [];
   // UserPromptSubmit: a message for the user only (Claude Code's systemMessage), sent with the context as JSON.
-  let userNotice: string | undefined;
+  let userNotice: string | undefined = input.event === "SessionStart" ? options.sessionNotice : undefined;
+  // Stop: "Notched was wrong" entries that were left out, named after the decision is made.
+  let droppedMistakes: string[] = [];
   const finish = (result: HookDecision): HookDecision =>
-    userNotice && input.event === "UserPromptSubmit" && result.exitCode === HOOK_EXIT.proceed
-      ? { ...result, stdout: JSON.stringify({ systemMessage: userNotice, hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: result.stdout ?? "" } }) }
+    userNotice && (input.event === "UserPromptSubmit" || input.event === "SessionStart") && result.exitCode === HOOK_EXIT.proceed
+      ? { ...result, stdout: JSON.stringify({ systemMessage: userNotice, hookSpecificOutput: { hookEventName: input.event, additionalContext: result.stdout ?? "" } }) }
       : result;
   // An unexpected throw is recorded in the crash log (crashLog.ts) so doctor and Desktop can show it; the decision
   // below does not change.
@@ -355,6 +381,8 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
     // A message the user sent while the agent was still working joins the active run (see isMidTurnMessage).
     const joined = !continued && input.event === "UserPromptSubmit" && options.joinMidTurnMessages !== false && input.transcriptPath && input.prompt
       && await isMidTurnMessage(input.transcriptPath, input.prompt)
+      // Real work sent during a message the user left Notched out of must not inherit that: it starts its own run.
+      && !(await store.activeRun(input.sessionId))?.setup?.skippedByUser
       ? await store.addMessage(input.sessionId, { sha256: record.promptSha256!, length: record.promptLength! }, at)
       : undefined;
     // A prompt after an idle hour in a large context (a user's prompt, not a background result or a mid-turn message).
@@ -399,6 +427,7 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
       if (input.prompt !== undefined) await keepPromptForResearch(resolveProjectRoot(input, options), run.runId, input.prompt, at);
       const planContext: PlanContext = { projectRoot: resolveProjectRoot(input, options), stateDir, ...(input.transcriptPath ? { transcriptPath: input.transcriptPath } : {}) };
       const extra: string[] = [];
+      const skipped = leavesNotchedOut(input.prompt ?? "");
       let setup: RunSetup | undefined;
       if (options.setupRun) {
         try {
@@ -410,20 +439,37 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
           await store.recordSetup(run.runId, setup, problem);
           extra.push(`${problem}. This run uses the fallback instead: ${describeSetup(setup)}.`);
         }
-        extra.push(...(await unseenNotes(store, input.sessionId, setup?.notes ?? [])));
+        if (!skipped) extra.push(...(await unseenNotes(store, input.sessionId, setup?.notes ?? [])));
+      }
+      if (skipped) {
+        // The Profile stays on the run, so its receipt names what would have applied; nothing of it runs.
+        setup = { ...(setup ?? { requirements: "required" as const }), plan: false, supervise: false, gate: false, skippedByUser: true };
+        await store.recordSetup(run.runId, setup);
+        extra.push(SKIPPED_BY_USER_LINE);
       }
       // The context hook and the planner see the run with its setup, so an edition that plans does not also need a
       // --council flag, and a Profile's guidance can be added to this prompt.
       const runWithSetup: InterceptedRun = setup ? { ...run, setup } : run;
-      if (options.runContext) extra.push(...(await options.runContext(runWithSetup, input.prompt ?? "")));
+      if (options.runContext && !skipped) extra.push(...(await options.runContext(runWithSetup, input.prompt ?? "")));
       if (options.planRun && (setup?.plan ?? true)) extra.push(...(await planRequirements(runWithSetup, input.prompt ?? "", store, options, planContext, setup?.requirements ?? "required", at)));
       decision = { ...decision, stdout: buildRunContext(run, options, extra) };
-    } else if (input.event === "Stop" && options.stopGate) {
-      const gated = await gateStop(input, record, store, stateDir, resolveProjectRoot(input, options), options, at, noteCrash);
-      if (gated) decision = gated;
     } else if (input.event === "Stop") {
-      const ended = await store.endActiveRun(input.sessionId, "stopped", at);
-      if (ended) record.runId = ended.runId;
+      // Read while the run is still active: what the agent says Notched got wrong. It never changes the decision.
+      droppedMistakes = await collectMistakes(input, store, stateDir, resolveProjectRoot(input, options), at).catch(async (error: unknown) => {
+        await noteCrash("run-state", error);
+        return [] as string[];
+      });
+      if (options.stopGate) {
+        const gated = await gateStop(input, record, store, stateDir, resolveProjectRoot(input, options), options, at, noteCrash);
+        if (gated) {
+          // The log line is written from `record`, so it must hold what the gate decided and why.
+          Object.assign(record, gated.record);
+          decision = { ...gated, record };
+        }
+      } else {
+        const ended = await store.endActiveRun(input.sessionId, "stopped", at);
+        if (ended) record.runId = ended.runId;
+      }
     } else if (input.event === "SessionEnd") {
       const ended = await store.endActiveRun(input.sessionId, "session-ended", at);
       if (ended) record.runId = ended.runId;
@@ -523,10 +569,11 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
         record.contextTokens = hint.tokens;
         if (hint.message) {
           record.contextHint = true;
-          decision = { ...decision, stdout: JSON.stringify({ systemMessage: hint.message }) };
+          decision = withUserMessage(decision, hint.message);
         }
       }
     }
+    if (droppedMistakes.length > 0) decision = withDroppedMistakes(decision, droppedMistakes);
   } catch (error) {
     await noteCrash("run-state", error);
     const message = `Notched could not update run state for this ${input.event} event: ${describe(error)}`;
@@ -560,14 +607,17 @@ export async function runHook(rawStdin: string, options: HookOptions = {}): Prom
 async function planJoinedMessage(run: InterceptedRun, input: HookInput, store: RunStore, options: HookOptions, stateDir: string): Promise<string[]> {
   const lines = ["This message arrived while you were still working, so it joins this run instead of starting a new one: the run's to-dos, report, and Stop gate still apply, and any to-dos planned for this message are added to them."];
   let current = run;
-  if (options.planRun && (run.setup?.plan ?? true)) {
+  if (leavesNotchedOut(input.prompt ?? "")) {
+    lines.push("The user left Notched out of this message, so nothing was planned for it. The work already under way is still checked.");
+  } else if (options.planRun && (run.setup?.plan ?? true)) {
     const message = run.messages?.length ?? 1;
     const context: PlanContext = { projectRoot: resolveProjectRoot(input, options), stateDir, ...(input.transcriptPath ? { transcriptPath: input.transcriptPath } : {}), message };
     try {
       const plan = await options.planRun(run, input.prompt ?? "", context);
-      const added = await store.addMessagePlan(run.runId, { requirements: checkedRequirements(plan.requirements) });
+      const added = await store.addMessagePlan(run.runId, { requirements: checkedRequirements(plan.requirements), ...(plan.replaces ? { replaces: plan.replaces } : {}) });
       current = added.run;
       lines.push(...(plan.contextLines ?? []));
+      for (const item of added.replaced) lines.push(`The user's message changed '${item.id}', so '${item.replacedBy}' takes its place. Leave '${item.id}' out of your report.`);
       if (added.added.length === 0) lines.push("No to-dos were added for this message.");
     } catch (error) {
       const reason = describe(error).replace(/[.\s]+$/, "");
@@ -677,56 +727,135 @@ async function gateStop(
   if (!run) return undefined;
   record.runId = run.runId;
   if (run.setup?.gate === false) {
-    await store.endActiveRun(input.sessionId, "stopped", at, { blocks: 0, lastVerdict: "SKIPPED", reasons: ["This run's Profile intensity has no gate step, so the Stop gate did not run."] });
+    await store.endActiveRun(input.sessionId, "stopped", at, { blocks: 0, lastVerdict: "SKIPPED", reasons: [run.setup.skippedByUser ? "The user left Notched out of this message, so nothing was planned, watched or checked." : "This run's Profile intensity has no gate step, so the Stop gate did not run."] });
     record.gateVerdict = "SKIPPED";
     return { exitCode: HOOK_EXIT.proceed, record };
   }
   const blocks = run.gate?.blocks ?? 0;
-  // A reopened run (a background task's result after a passing stop) runs the gate again as a new attempt.
+  // A reopened run (a background task's result after the run had stopped or the gate gave up) runs the gate again as a new attempt.
   const attempt = (run.gate?.attempts ?? blocks) + 1;
   const maxBlocks = options.maxGateBlocks ?? 3;
   const events = await readRunEvents(stateDir, input.sessionId, run.runId);
   const atStop = options.trackWorkingTree === false ? undefined : await workingTreeFingerprint(projectRoot, stateDir);
   const workingTree = { ...(run.treeAtStart ? { atStart: run.treeAtStart } : {}), ...(atStop ? { atStop } : {}) };
 
+  const missedHooks = input.transcriptPath ? await missedHookCalls(input.transcriptPath, run.startedAt).catch(() => undefined) : undefined;
+
   let outcome: StopGateOutcome;
   try {
-    outcome = await options.stopGate!({ run, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree });
+    outcome = await options.stopGate!({ run, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree, ...(missedHooks ? { missedHooks } : {}) });
   } catch (error) {
     await noteCrash("stop-gate", error);
     outcome = { verdict: "UNKNOWN", reasons: [`The Notched Stop gate itself failed: ${describe(error)}`] };
   }
   record.gateVerdict = outcome.verdict;
-  const maxRepeats = outcome.othersOnly ? 1 : options.maxRepeatBlocks ?? 2;
+  const maxRepeats = outcome.othersOnly || outcome.setupOnly ? 1 : options.maxRepeatBlocks ?? 2;
   const repeatKey = outcome.repeatKey ?? outcome.reasons.filter((reason) => !reason.startsWith("Receipt:")).join("\n");
   // Attempts in a row with this same result, including this one.
   const repeats = blocks > 0 && run.gate?.repeatKey === repeatKey ? (run.gate.repeats ?? 1) + 1 : 1;
-  const gate = { blocks, attempts: attempt, lastVerdict: outcome.verdict, reasons: outcome.reasons, repeatKey, repeats, ...(outcome.receiptPath ? { receiptPath: outcome.receiptPath } : {}) };
+  const caught = mergeCaught(run.gate?.caught, outcome.saw, attempt);
+  const gate = { blocks, attempts: attempt, lastVerdict: outcome.verdict, reasons: outcome.reasons, repeatKey, repeats, ...(run.gate?.told ? { told: run.gate.told } : {}), ...(caught.length > 0 ? { caught } : {}), ...(outcome.receiptPath ? { receiptPath: outcome.receiptPath } : {}) };
 
+  const untold = (outcome.verdict === "PASS" || outcome.verdict === "SKIPPED") && blocks < maxBlocks ? (outcome.tellOnce ?? []).filter((item) => !run.gate?.told?.includes(item.key)) : [];
+  if (untold.length > 0) {
+    await store.recordGate(run.runId, { ...gate, blocks: blocks + 1, told: [...(run.gate?.told ?? []), ...untold.map((item) => item.key)] });
+    const header = `Notched Gate ${outcome.verdict}, but one thing first.`;
+    return { exitCode: HOOK_EXIT.block, stderr: [header, ...untold.map((item) => `- ${item.text}`), "Notched holds you once for this; you may finish after it."].join("\n"), record: { ...record, decision: "denied", reason: header } };
+  }
   if (outcome.verdict === "PASS" || outcome.verdict === "SKIPPED") {
     await store.endActiveRun(input.sessionId, "stopped", at, gate, outcome.receiptProblem);
-    return { exitCode: HOOK_EXIT.proceed, record };
+    const passed: HookDecision = { exitCode: HOOK_EXIT.proceed, record };
+    if (outcome.verdict === "PASS" && outcome.passedChecks?.length) return withUserMessage(passed, `Notched: checks passed (${outcome.passedChecks.join(", ")}).`);
+    if (outcome.nothingToCheck && !(await store.loadSession(input.sessionId))?.toldNothingToCheck) {
+      await store.updateSession(input.sessionId, { toldNothingToCheck: true });
+      return withUserMessage(passed, "Notched: nothing was checked. This project has no tests or type check that Notched can find, so it cannot tell whether this work is right.");
+    }
+    return passed;
   }
   if (blocks >= maxBlocks) {
     // Loop guard: stop blocking, end the run as failed, and keep the reasons on the run and in the receipt.
     await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
-    return { exitCode: HOOK_EXIT.proceed, record: { ...record, reason: `Gate ${outcome.verdict} after ${blocks} blocks; Claude was allowed to stop.` } };
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record, reason: `Gate ${outcome.verdict} after ${blocks} blocks; Claude was allowed to stop.` } }, notPassedLine(outcome));
   }
-  if (repeats > maxRepeats) {
+  // Nothing at all since the last stop (every tool call and message is logged): it is done or stuck, and holding it
+  // again got more work out of 1 of 25 such runs.
+  const lastStop = events.map((event) => event.event).lastIndexOf("Stop");
+  const idle = lastStop !== -1 && events.slice(lastStop + 1).every((event) => event.event === "SubagentStop" || event.event === "SessionStart");
+  if (repeats > maxRepeats || (idle && repeats > 1)) {
     // Stuck guard: the last attempts changed nothing the Gate sees, so another block would only cost time.
     await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
-    const why = outcome.othersOnly ? " (the failure points only at files changed outside Claude's file tools)" : "";
-    return { exitCode: HOOK_EXIT.proceed, record: { ...record, reason: `Gate ${outcome.verdict} with the same result ${repeats} times in a row${why}; Claude was allowed to stop.` } };
+    const why = outcome.othersOnly ? " (the failure points only at files changed outside Claude's file tools)" : outcome.setupOnly ? " (Notched has no check to run for one its Profile requires)" : idle ? " (nothing was done in between)" : "";
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record, reason: `Gate ${outcome.verdict} with the same result ${repeats} times in a row${why}; Claude was allowed to stop.` } }, notPassedLine(outcome));
+  }
+  if (outcome.setupOnly && blocks > 0 && outcome.reasons.every((reason) => reason.startsWith("Receipt:") || run.gate?.reasons?.includes(reason))) {
+    // Already told, along with failures it has since fixed: nothing left here is the agent's to do.
+    await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record, reason: `Gate ${outcome.verdict}: only a required check Notched has nothing to run for is left, and Claude was already told; Claude was allowed to stop.` } }, notPassedLine(outcome));
   }
   await store.recordGate(run.runId, { ...gate, blocks: blocks + 1 });
   const header = `Notched Gate ${outcome.verdict}: this task is not done yet (block ${blocks + 1} of ${maxBlocks}).`;
   const stuck = outcome.othersOnly
     ? ["This failure points only at files changed outside your file tools, most likely by another agent working in this tree. Do not edit their files. If it is not yours, stop and say so in your report: if the next stop gives the same result, Notched ends the run as failed and lets you stop."]
+    : outcome.setupOnly
+      ? ["Nothing here is yours to fix. Tell the user in one or two sentences what is missing and their two choices, then stop: Notched lets you stop next time and records the run as not verified."]
     : repeats === maxRepeats
       ? ["This is the same result as your last attempt. If the next attempt gives it again, Notched ends the run as failed and lets you stop. If you cannot fix it, stop and tell the user exactly what blocks you."]
       : [];
-  const message = [header, ...outcome.reasons.map((reason) => `- ${reason}`), ...stuck, "Fix these, then finish again. UNKNOWN is not success."].join("\n");
+  // An agent that only waits for its own work would otherwise stop again and use up its blocks. It changes no verdict.
+  const running = input.stillRunning ?? [];
+  const waiting = running.length > 0 && !outcome.othersOnly && !outcome.setupOnly
+    ? [`Still running, started by you: ${running.slice(0, 3).map((task) => `"${task}"`).join(", ")}${running.length > 3 ? ` and ${running.length - 3} more` : ""}. If the points above depend on it, wait until it ends before you finish again: stopping sooner gives the same result and uses up a block. If they do not, fix them now.`]
+    : [];
+  // Said on the first failing block, before there is any reason to fake a pass. It changes no verdict and lets nothing through.
+  const firstFailure = !run.gate || run.gate.lastVerdict === "PASS" || run.gate.lastVerdict === "SKIPPED";
+  const wayOut = firstFailure && !outcome.othersOnly && !outcome.setupOnly
+    ? ["If you cannot fix this without weakening a test or special-casing it, stop and tell the user what blocks you: that is an accepted answer. The run stays not passed, and Notched may hold you once more before it lets you stop."]
+    : [];
+  // A run with no to-dos has not been told where its report goes, so the first block says how to record a mistake.
+  const wrong = firstFailure && (run.requirements ?? []).length === 0
+    ? [`You may also write ${reportPath(run.runId, options.logDir)} as {"schema": "${REPORT_SCHEMA}", "runId": "${run.runId}", "results": []}. ${NOTCHED_WRONG_SENTENCE}`]
+    : [];
+  const message = [header, ...outcome.reasons.map((reason) => `- ${reason}`), ...waiting, ...stuck, outcome.setupOnly ? "UNKNOWN is not success: do not tell the user that Notched verified this work." : "Fix these, then finish again. UNKNOWN is not success.", ...wayOut, ...wrong].join("\n");
   return { exitCode: HOOK_EXIT.block, stderr: message, record: { ...record, decision: "denied", reason: header } };
+}
+
+/** Copies the active run's notchedWrong entries to the mistakes file; returns the ones left out, with the reason. */
+async function collectMistakes(input: HookInput, store: RunStore, stateDir: string, projectRoot: string, at: Date): Promise<string[]> {
+  const run = await store.activeRun(input.sessionId);
+  if (!run) return [];
+  const profile = run.setup?.profile;
+  const build = await readHookBuild();
+  const { dropped } = await recordMistakes({
+    stateDir,
+    projectRoot,
+    runId: run.runId,
+    ...(profile ? { profile: { id: profile.profileId, version: profile.version } } : {}),
+    notchedVersion: build ? `0.1.0+${build.slice("sha256:".length, "sha256:".length + 12)}` : "0.1.0",
+    now: at,
+  });
+  return dropped;
+}
+
+/** Names the entries that were left out: to the agent when the stop is blocked, otherwise to the user. */
+function withDroppedMistakes(decision: HookDecision, dropped: readonly string[]): HookDecision {
+  const text = `Notched did not record some "Notched was wrong" entries: ${dropped.join(" ")}`;
+  if (decision.exitCode === HOOK_EXIT.block) return { ...decision, stderr: `${decision.stderr ?? ""}\n${text}` };
+  return withUserMessage(decision, text);
+}
+
+/** Adds a line for the user only (Claude Code's systemMessage) to a stop that is let through. */
+function withUserMessage(decision: HookDecision, text: string): HookDecision {
+  const shown = decision.stdout ? (JSON.parse(decision.stdout) as { systemMessage?: string }).systemMessage : undefined;
+  return { ...decision, stdout: JSON.stringify({ systemMessage: shown ? `${shown}\n${text}` : text }) };
+}
+
+/** What the user reads when Notched lets the agent stop without a pass. The agent's own words may say otherwise. */
+function notPassedLine(outcome: StopGateOutcome): string {
+  const reasons = outcome.reasons.filter((reason) => !reason.startsWith("Receipt:"));
+  const first = (reasons[0] ?? "").replace(/\s+/g, " ");
+  const more = reasons.length > 1 ? ` (and ${reasons.length - 1} more)` : "";
+  const verdict = outcome.verdict === "FAIL" ? "NOT passed" : "NOT verified";
+  return `Notched: this work is ${verdict}. ${first.length > 300 ? `${first.slice(0, 300)}...` : first}${more}${outcome.receiptPath ? ` Receipt: ${outcome.receiptPath}` : ""}`;
 }
 
 /**
@@ -750,19 +879,25 @@ function heldNudge(events: readonly HookEventRecord[], call: { tool: string; too
   return undefined;
 }
 
+/**
+ * Runs on every tool call, and a long session's log reaches 10 MB. So the run's id is looked up in the raw bytes, and only
+ * lines that hold it are read as text.
+ */
 async function readRunEvents(stateDir: string, sessionId: string, runId: string): Promise<HookEventRecord[]> {
-  let text: string;
+  let log: Buffer;
   try {
-    text = await readFile(join(stateDir, `${safeFileName(sessionId)}.jsonl`), "utf8");
+    log = await readFile(join(stateDir, `${safeFileName(sessionId)}.jsonl`));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
   const events: HookEventRecord[] = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
+  let end = 0;
+  for (let at = log.indexOf(runId); at !== -1; at = log.indexOf(runId, end)) {
+    const newline = log.indexOf(10, at);
+    end = newline === -1 ? log.length : newline;
     try {
-      const value = JSON.parse(line) as unknown;
+      const value = JSON.parse(log.toString("utf8", log.lastIndexOf(10, at) + 1, end)) as unknown;
       if (isRecord(value) && value.schema === EVENT_SCHEMA && value.runId === runId) events.push(value as unknown as HookEventRecord);
     } catch {
       // A partial or corrupt line is skipped; the gate decides on the events it can read.
@@ -844,6 +979,17 @@ export function buildRunContext(run: InterceptedRun, options: HookOptions, extra
  */
 export function isBackgroundNotice(prompt: string): boolean {
   return /^(?:<task-notification>[\s\S]*?<\/task-notification>\s*)+$/.test(prompt.trim());
+}
+
+const SKIPPED_BY_USER_LINE = "The user left Notched out of this message: nothing is planned, watched or checked for it, and the run is recorded as skipped, not passed. Do not tell the user that Notched checked this work.";
+
+/**
+ * The user leaves Notched out of one message by starting it with `/notched:skip` or `skip notched:` (then the message).
+ * Only the start of a prompt counts: a mention further on is a request like any other. Prompts come from Claude Code's
+ * UserPromptSubmit event, which no tool call of the agent sends, so the agent cannot use it to skip its own checks.
+ */
+export function leavesNotchedOut(prompt: string): boolean {
+  return /^(?:\/notched:skip(?=\s|$)|skip notched\s*(?:[:,.!]|\n|$))/i.test(prompt.trim());
 }
 
 /** One line describing a run setup, for the context Claude sees. */

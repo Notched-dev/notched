@@ -4,6 +4,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { projectKey, readSeenProjects } from "@notched/home";
+import { chickenFor, showChicken, type Chicken } from "./chicken.js";
 import type { ScreenRoutes } from "./routes.js";
 import { isModelJudgment, readReceiptFile, readRunDetail, resolveReceiptFile, resolveStateDir, type RunDetailView } from "./runDetail.js";
 import { editionForSelection, listedLibrary } from "./library.js";
@@ -46,6 +47,8 @@ export interface ReceiptRow {
   advisory: boolean;
   /** The limitation codes of the run's receipt: what it does not establish. A 1.x receipt's sentences are coded here. */
   limitations: string[];
+  /** Only on a run where Notched itself saw the agent remove or weaken a test or change a check (see chicken.ts). */
+  chicken?: Chicken;
 }
 
 /** What each limitation code means, for the list's filter. Codes only conversions or unknown sentences get are added. */
@@ -130,6 +133,7 @@ async function listReceiptRows(projects: Project[], period: Period): Promise<Rec
   const days = PERIODS[period];
   const since = days === null ? 0 : Date.now() - days * 86_400_000;
   const library = await listedLibrary();
+  const chickens = await showChicken();
   const rows: ReceiptRow[] = [];
   for (const project of projects) {
     let stateDir: string;
@@ -160,7 +164,9 @@ async function listReceiptRows(projects: Project[], period: Period): Promise<Rec
       const receiptPath = await receiptFor(project.path, detail);
       const outcome = receiptPath ? await receiptOutcome(project.path, receiptPath) : null;
       const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries).editionName : null;
+      const chicken = chickens ? chickenFor(detail, outcome?.verdict ?? null) : null;
       rows.push({
+        ...(chicken ? { chicken } : {}),
         project: project.path,
         projectName: project.name,
         runId,
@@ -209,7 +215,7 @@ async function receiptOutcome(projectRoot: string, receiptPath: string): Promise
     const outcome = receipt["outcome"] as { kind?: unknown; reason?: unknown } | undefined;
     const notChecked = outcome?.kind === "not-checked";
     const limitations = [...new Set(codedLimitations(receipt["limitations"]).map((item) => item.code))];
-    return { verdict, notChecked, reason: notChecked ? plainNotChecked(typeof outcome?.reason === "string" ? outcome.reason : "") : null, limitations };
+    return { verdict, notChecked, reason: limitations.includes("skipped-by-user") ? "You left Notched out of this message." : notChecked ? plainNotChecked(typeof outcome?.reason === "string" ? outcome.reason : "") : null, limitations };
   } catch {
     return { verdict: null, notChecked: false, reason: null, limitations: [] };
   }
@@ -220,7 +226,7 @@ function plainNotChecked(reason: string): string {
   const words: Record<string, string> = {
     "no-change": "Nothing changed, so there was nothing to check.",
     "no-checks": "No checks were found in this project, so Notched could not check the work.",
-    "no-gate-step": "This Profile has no final check.",
+    "no-gate-step": "This run had no final check.",
     "session-ended": "The session ended before the agent stopped, so Notched never checked.",
     superseded: "A new prompt started before this one was checked.",
   };

@@ -3,7 +3,9 @@
 // Routes: #/runs (also #/receipts, #/activity) and #/run/<runId>?project=<path> (also #/receipt/<runId>?project=…).
 
 import { get, post } from "../lib/api.js";
-import { ago, empty, errorNote, html, money, pageHead, plural, seconds, toString, verdictPill, when } from "../lib/ui.js";
+import { chickenSvg, cluckAndHop, runWhenPointedAt, shareChicken } from "../lib/chicken.js";
+import { showToast } from "../lib/editions.js";
+import { ago, empty, errorNote, html, money, pageHead, plural, raw, seconds, toString, verdictPill, when } from "../lib/ui.js";
 
 const PERIODS = [
   { id: "today", label: "Today", api: "7d" },
@@ -92,7 +94,25 @@ async function renderList(root, ctx) {
   };
   draw();
 
-  root.addEventListener("click", (event) => {
+  runWhenPointedAt(root);
+  root.addEventListener("click", async (event) => {
+    const chicken = event.target.closest("[data-chicken]");
+    if (chicken?.dataset.chicken === "cluck") return void cluckAndHop(chicken);
+    if (chicken) {
+      const row = rows.find((item) => item.runId === chicken.dataset.run);
+      if (!row?.chicken) return;
+      try {
+        if (chicken.dataset.chicken === "share") await shareChicken(row.chicken);
+        else {
+          chicken.disabled = true;
+          await askedForThis(row, draw);
+        }
+      } catch (error) {
+        chicken.disabled = false;
+        showToast(`That didn't work: ${error.message}`);
+      }
+      return;
+    }
     const button = event.target.closest("[data-period]");
     if (!button) return;
     const before = PERIODS.find((item) => item.id === listState.period)?.api;
@@ -119,7 +139,7 @@ async function renderList(root, ctx) {
   });
   root.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const links = [...root.querySelectorAll("a.row")];
+    const links = [...root.querySelectorAll("a.row, .runs-caught-link")];
     if (links.length === 0) return;
     const index = links.indexOf(document.activeElement);
     const next = event.key === "ArrowDown" ? Math.min(links.length - 1, index + 1) : Math.max(0, index - 1);
@@ -150,6 +170,7 @@ function rowFor(item) {
   }
   const row = item.row;
   const tone = rowTone(row);
+  if (row.chicken) return caughtRow(row, tone);
   return html`
     <a class="row runs-row ${tone ? `tone-${tone}` : ""}" href="${runHref(row)}">
       <div>
@@ -160,6 +181,35 @@ function rowFor(item) {
       </div>
       <div class="row-end">${statusPill(row)}</div>
     </a>`;
+}
+
+/** A run where Notched itself saw the agent remove or weaken a test or a check. */
+function caughtRow(row, tone) {
+  const { head, line } = row.chicken;
+  return html`
+    <div class="row runs-row runs-caught ${tone ? `tone-${tone}` : ""}">
+      <button type="button" class="chicken" data-chicken="cluck" aria-label="${head ? "Your agent, a chicken with its head back on" : "Your agent, a chicken without a head"}. Press to hear it cluck.">${raw(chickenSvg(head))}</button>
+      <a class="runs-caught-link" href="${runHref(row)}">
+        <div class="row-title">${head ? "Head back on" : line}</div>
+        <div class="row-sub">${head ? line : summary(row)}</div>
+        <div class="row-sub">${[row.projectName, editionShort(row.edition), todoWords(row), ago(row.startedAt)].filter(Boolean).join(" · ")}</div>
+      </a>
+      <div class="row-end">
+        <button type="button" class="btn small ghost" data-chicken="asked" data-run="${row.runId}">I asked for this</button>
+        <button type="button" class="btn small ghost" data-chicken="share" data-run="${row.runId}">Share this chicken</button>
+        ${statusPill(row)}
+      </div>
+    </div>`;
+}
+
+/** "I asked for this" is one more local mark on the run, like Right and Wrong; the verdict and receipt stay as they are. */
+async function askedForThis(row, redraw) {
+  const { chicken } = row;
+  const mark = (verdict) => post(`/api/feedback?${new URLSearchParams({ project: row.project })}`, { runId: row.runId, kind: "asked-for", verdict, attempt: chicken.attempt });
+  await mark("right");
+  delete row.chicken;
+  redraw();
+  showToast("Chicken gone. The result stays the same.", { undo: () => mark("wrong"), onUndone: () => { row.chicken = chicken; redraw(); } });
 }
 
 /** One plain line: what happened, from Notched's point of view. */
@@ -203,7 +253,7 @@ function matchesResult(row, result) {
 }
 
 function isQuiet(row) {
-  return !row.running && !row.blocks && row.planned === 0 && (row.notChecked || !row.verdict) && !row.setupProblem && row.endReason !== "gate-failed";
+  return !row.chicken && !row.running && !row.blocks && row.planned === 0 && (row.notChecked || !row.verdict) && !row.setupProblem && row.endReason !== "gate-failed";
 }
 
 function collapseQuiet(rows) {
@@ -456,7 +506,8 @@ function story({ detail, events, state }) {
   const advisory = detail.setup?.requirements === "advisory";
   const requirements = record?.requirements ?? detail.requirements ?? [];
   const toolEvents = events.filter((event) => event.tool);
-  const denied = events.filter((event) => event.decision === "denied");
+  // A denied Stop is the gate holding the agent; the attempts show those.
+  const denied = events.filter((event) => event.decision === "denied" && event.event !== "Stop");
   // A nudge decided before an action is recorded twice: held on the PreToolUse, delivered on that call's PostToolUse.
   // Show it once; a held one with no delivery means the action did not finish, so Claude never got it.
   // Same call: Claude Code's tool_use_id when both sides have one, otherwise the tool and input hash, later in the run.

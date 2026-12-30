@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "notched",
-  "version": "0.1.0-dev.202612182223.315ec15",
-  "builtAt": "2026-12-18T22:23:33.977Z",
+  "version": "0.1.0-dev.202612301215.528108b",
+  "builtAt": "2026-12-30T12:15:53.400Z",
   "builtWith": {
     "node": "v24.15.0",
     "platform": "win32",
     "arch": "x64"
   },
   "source": {
-    "commit": "315ec1560d705e6d1954107855b49430d02c9dd1",
+    "commit": "528108b44d5fb2bdbb47b6a9d2b20d5ef091e135",
     "uncommittedChanges": true
   },
   "installRoot": true,
@@ -25,7 +25,7 @@
     {
       "path": "VERSION",
       "bytes": 31,
-      "sha256": "sha256:c91950245ec9dc547808c51f7410c340604ddc0759d397ebe6ea7e044a745afd"
+      "sha256": "sha256:3031bec6285194b51daad072a80a16482e9a3c17bfc9f085281779008ed040b4"
     },
     {
       "path": "notched.council.json",
@@ -34,13 +34,13 @@
     },
     {
       "path": "notched.supervisor.json",
-      "bytes": 267,
-      "sha256": "sha256:8f83725ab60484d50a6ab3aa7b944f01943340cca5d58e6a89b12dcbc37bde6c"
+      "bytes": 279,
+      "sha256": "sha256:5e2c14a5357497d73b96fb70b14b086d1fb438afbdfb2985fd9031fff145d085"
     },
     {
       "path": "apps/cli/dist/cli-build.json",
-      "bytes": 6308,
-      "sha256": "sha256:d4d630d2953d3fbb328c3739caf915d2f946a029e1d0b561621699bffe1c4c21"
+      "bytes": 6490,
+      "sha256": "sha256:2e8b64f63f0451abd5f809dbcf11b09a48f28342c362c27fccdaae05b91a2ef8"
     },
     {
       "path": "apps/cli/dist/library-builtin/bugfix-proof-first-1.2.json",
@@ -64,43 +64,43 @@
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/bugfix-proof-first-1.1.json",
-      "bytes": 5576,
-      "sha256": "sha256:efbf7a17acc233f2522cce28e3a949c3e87d8d3c5302dbd901a18cde10337f0c"
+      "bytes": 5736,
+      "sha256": "sha256:be83df09c6f1e7e354e790b74fe2e2a51a2b25392a12d63a8d86d6766a5a4b6b"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/core-1.0.json",
-      "bytes": 6449,
-      "sha256": "sha256:2d61b5d1bd1436f56a289f50992598e1fd5902109288cb596b0a4ed9cbc947a4"
+      "bytes": 6612,
+      "sha256": "sha256:ce128dec6ac1239233d10a23c9ffd575d4faec151ab72e1a073ec65f7564f5b9"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/core-1.1.json",
-      "bytes": 6754,
-      "sha256": "sha256:c726d7fc35813629ef2aaf2ccbdce8535fa95d6eb7af27f822ec839b7c7842aa"
+      "bytes": 6919,
+      "sha256": "sha256:d8ea3d2fc8b4580c8bccf7afec45c10c94e31815c82a0fea5311a1910921e5c9"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/feature-acceptance-first-1.2.json",
-      "bytes": 6494,
-      "sha256": "sha256:90af6b390325b35f7fd173107a81e0a27215e981de58c7716a229df98e8db436"
+      "bytes": 6678,
+      "sha256": "sha256:610647a61ac1f6b09d34988175a35f6f32b62436ce9a50a1907ba47718570b7a"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/general-1.0.json",
-      "bytes": 6732,
-      "sha256": "sha256:09306a7d96c2c68dea51a416d58f8960a7cba2122234d13a9711231e4f06cde6"
+      "bytes": 6897,
+      "sha256": "sha256:e2a3f8261494a382d49c70e71d7081e9d4f5d7eb5ace0c5d43de8734cafd23e0"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/refactor-behaviour-locked-1.1.json",
-      "bytes": 5942,
-      "sha256": "sha256:22246bc7f238c9a4c061c48c7ae7e1671bc59344e463a14b954668dfbdc901e1"
+      "bytes": 6124,
+      "sha256": "sha256:1b48677146ed197047f98e1f89f8d46264b613aa1eeb5d7224316a4859078a39"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/security-threat-first-1.1.json",
-      "bytes": 6575,
-      "sha256": "sha256:05e8b0b0723315490867610746ee81d1d31936ceb0fc85496b2f8d8e22d3adf9"
+      "bytes": 6746,
+      "sha256": "sha256:555adafa8e5531a475b1e195508f3109e5fd33eec003c55decb2588e518e9eaf"
     },
     {
       "path": "apps/cli/dist/library-builtin/retired/tests-behaviour-pins-1.1.json",
-      "bytes": 6299,
-      "sha256": "sha256:ba5a02f57e5b0cc69a486b5ff572197c9390dfee7fc99147c64e451d347d5b41"
+      "bytes": 6485,
+      "sha256": "sha256:6f2eefa1a4dbbf81f2aaa8d2cb196f5c46851fac586284e51974aa7f2cf7516e"
     },
     {
       "path": "apps/cli/dist/library-builtin/security-threat-first-1.2.json",
@@ -114,18 +114,18 @@
     },
     {
       "path": "apps/cli/dist/notched.mjs",
-      "bytes": 376633,
-      "sha256": "sha256:2a49052b4e94c295ed6784e4cfb1a7398563a6d24806d3479d2e3f91c66b3fd8"
+      "bytes": 406622,
+      "sha256": "sha256:279050a461a4737a63ae45bc89720c47c6864f5d32efce1644b119152f6e344c"
     },
     {
       "path": "apps/claude-code-hook/dist/hook-build.json",
-      "bytes": 6664,
-      "sha256": "sha256:d77ba110c86f0011f39138fba8b20258bead2c32a553ebdf7d9b909ebc389381"
+      "bytes": 7072,
+      "sha256": "sha256:8692b5593793e8a8e03a10a1f3d7caf0170c8f79473e6287d733879006152408"
     },
     {
       "path": "apps/claude-code-hook/dist/hook.mjs",
-      "bytes": 356414,
-      "sha256": "sha256:5498914f5140e16f67293131e60710ee7893a7b3617fe6a16be618c01cd71b5c"
+      "bytes": 414404,
+      "sha256": "sha256:c34ef95d939f59bebf279123248e968abaa75a75b64f9733e215764b1249c4fd"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/bugfix-proof-first-1.2.json",
@@ -149,43 +149,43 @@
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/bugfix-proof-first-1.1.json",
-      "bytes": 5576,
-      "sha256": "sha256:efbf7a17acc233f2522cce28e3a949c3e87d8d3c5302dbd901a18cde10337f0c"
+      "bytes": 5736,
+      "sha256": "sha256:be83df09c6f1e7e354e790b74fe2e2a51a2b25392a12d63a8d86d6766a5a4b6b"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/core-1.0.json",
-      "bytes": 6449,
-      "sha256": "sha256:2d61b5d1bd1436f56a289f50992598e1fd5902109288cb596b0a4ed9cbc947a4"
+      "bytes": 6612,
+      "sha256": "sha256:ce128dec6ac1239233d10a23c9ffd575d4faec151ab72e1a073ec65f7564f5b9"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/core-1.1.json",
-      "bytes": 6754,
-      "sha256": "sha256:c726d7fc35813629ef2aaf2ccbdce8535fa95d6eb7af27f822ec839b7c7842aa"
+      "bytes": 6919,
+      "sha256": "sha256:d8ea3d2fc8b4580c8bccf7afec45c10c94e31815c82a0fea5311a1910921e5c9"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/feature-acceptance-first-1.2.json",
-      "bytes": 6494,
-      "sha256": "sha256:90af6b390325b35f7fd173107a81e0a27215e981de58c7716a229df98e8db436"
+      "bytes": 6678,
+      "sha256": "sha256:610647a61ac1f6b09d34988175a35f6f32b62436ce9a50a1907ba47718570b7a"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/general-1.0.json",
-      "bytes": 6732,
-      "sha256": "sha256:09306a7d96c2c68dea51a416d58f8960a7cba2122234d13a9711231e4f06cde6"
+      "bytes": 6897,
+      "sha256": "sha256:e2a3f8261494a382d49c70e71d7081e9d4f5d7eb5ace0c5d43de8734cafd23e0"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/refactor-behaviour-locked-1.1.json",
-      "bytes": 5942,
-      "sha256": "sha256:22246bc7f238c9a4c061c48c7ae7e1671bc59344e463a14b954668dfbdc901e1"
+      "bytes": 6124,
+      "sha256": "sha256:1b48677146ed197047f98e1f89f8d46264b613aa1eeb5d7224316a4859078a39"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/security-threat-first-1.1.json",
-      "bytes": 6575,
-      "sha256": "sha256:05e8b0b0723315490867610746ee81d1d31936ceb0fc85496b2f8d8e22d3adf9"
+      "bytes": 6746,
+      "sha256": "sha256:555adafa8e5531a475b1e195508f3109e5fd33eec003c55decb2588e518e9eaf"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/retired/tests-behaviour-pins-1.1.json",
-      "bytes": 6299,
-      "sha256": "sha256:ba5a02f57e5b0cc69a486b5ff572197c9390dfee7fc99147c64e451d347d5b41"
+      "bytes": 6485,
+      "sha256": "sha256:6f2eefa1a4dbbf81f2aaa8d2cb196f5c46851fac586284e51974aa7f2cf7516e"
     },
     {
       "path": "apps/claude-code-hook/dist/library-builtin/security-threat-first-1.2.json",

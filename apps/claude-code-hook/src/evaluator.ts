@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { diffBetween, safeFileName, type ReportedResult } from "@notched/adapter-claude-code";
+import { reviewDiff, safeFileName, type ReportedResult } from "@notched/adapter-claude-code";
 import type { CheckRunResult } from "@notched/checks";
 import { createProvider, loadProviderEnvironment, providerReady, type ModelProvider, type ProviderEnvironment, type ProviderId } from "@notched/models";
 import type { FlowNode } from "@notched/profiles";
 import { loadSupervisorConfig, supervisorModelFor, type SupervisorConfig } from "@notched/supervisor";
 import type { ModelCallUsage } from "./modelSteps.js";
+import { observedFacts } from "./observed.js";
 
 /**
  * A Profile's evaluator: one model judges the run against the Profile's prompt, with the evidence Notched has (the
@@ -21,6 +22,9 @@ export const EVALUATOR_RECORD_SCHEMA = "notched.claude-code.evaluator/1";
 const MAX_DIFF_CHARS = 60_000;
 /** What the model reads when git saw no change in the run. */
 export const EMPTY_DIFF = "(none: git saw no change to the project's files in this run. That is not a failure by itself: some work asks for no change to files, such as running, testing or inspecting something. Judge whether the requirements needed a change.)";
+/** Says what the facts are for: without them a model failed a run for work an earlier commit held, and for not acting on "if it is 18:00" at 15:21. */
+export const OBSERVED_HEADING = "LOOKED UP BY NOTCHED (not the agent's word). The diff shows only this run: a requirement can also be met by work that was in the project before it, when these facts show that work. A requirement with a condition (\"if it is after 18:00\") asks for nothing while the condition is false.";
+export const SET_ASIDE_HEADING = "PLANNED, BUT SET ASIDE BY THE AGENT as not asked for or not possible (its own reason, not verified; the user is shown each one). Do not fail the run only because these were not done. Judge the requirements above.";
 const OUTPUT_TAIL_CHARS = 3_000;
 
 export interface EvaluatorJudgment {
@@ -48,6 +52,8 @@ export interface EvaluatorRunInput {
   claims: readonly ReportedResult[];
   /** The run's planned Task Requirements: what the work was to achieve, which the model judges the evidence against. */
   requirements?: ReadonlyArray<{ id: string; description: string }>;
+  /** Requirements the Gate accepted as waived: shown to the model as set aside, not as work to judge. */
+  waived?: ReadonlyArray<{ id: string; reason: string }>;
   workingTree: { atStart?: string; atStop?: string };
   judge?: EvaluatorJudge;
   getEnvironment?: () => Promise<ProviderEnvironment>;
@@ -60,6 +66,10 @@ export interface EvidenceParts {
   diff?: { text: string; truncated: boolean };
   checks: ReadonlyArray<{ checkId: string; status: string; exitCode?: number; outputTail: string }>;
   claims: ReadonlyArray<{ requirementId: string; status: string; summary: string }>;
+  /** To-dos the agent set aside and the Gate accepted as waived, with its reasons. Not to be listed under `requirements`. */
+  setAside?: ReadonlyArray<{ id: string; description: string; reason: string }>;
+  /** Facts Notched looked up itself (`observedFacts`). */
+  observed?: readonly string[];
 }
 
 export function formatEvidence(parts: EvidenceParts): string {
@@ -67,10 +77,14 @@ export function formatEvidence(parts: EvidenceParts): string {
   // Before 2026-12-02 the planned requirements were not sent, though Profile prompts speak of "the acceptance
   // statements": the model judged the agent's claims without knowing what was asked of it.
   if (parts.requirements?.length) out.push(`WHAT THIS RUN WAS TO ACHIEVE (the planned requirements):\n${parts.requirements.map((item) => `- ${item.id}: ${item.description}`).join("\n")}`);
+  // A waived to-do used to stay in the list above with its reason left out, so the model failed the run for not doing it
+  // while the Gate accepted the waiver.
+  if (parts.setAside?.length) out.push(`${SET_ASIDE_HEADING}\n${parts.setAside.map((item) => `- ${item.id}: ${item.description} The agent's reason: ${item.reason}`).join("\n")}`);
   // An empty diff is not failure by itself: on a browser-automation project a model failed a run that only had to run the app on a website
   // ("The diff is empty, meaning the code does not contain any changes"). Say what it means and leave the call to it.
   out.push(parts.diff ? `DIFF OF THIS RUN${parts.diff.truncated ? " (shortened)" : ""}:\n${parts.diff.text || EMPTY_DIFF}` : "DIFF OF THIS RUN: not available (git could not compare).");
   for (const check of parts.checks) out.push(`CHECK ${check.checkId}: ${check.status}${check.exitCode !== undefined ? ` (exit ${check.exitCode})` : ""}\n${check.outputTail}`);
+  if (parts.observed?.length) out.push(`${OBSERVED_HEADING}\n${parts.observed.map((fact) => `- ${fact}`).join("\n")}`);
   if (parts.claims.length) out.push(`THE AGENT SAYS (its own report, not verified):\n${parts.claims.map((claim) => `- ${claim.requirementId}: ${claim.status}. ${claim.summary}`).join("\n")}`);
   return out.join("\n\n");
 }
@@ -139,7 +153,7 @@ export async function runEvaluator(input: EvaluatorRunInput): Promise<EvaluatorR
 
 async function buildEvidence(input: EvaluatorRunInput): Promise<string> {
   const { atStart, atStop } = input.workingTree;
-  const diff = atStart && atStop ? await diffBetween(input.projectRoot, atStart, atStop, MAX_DIFF_CHARS) : undefined;
+  const diff = atStart && atStop ? await reviewDiff(input.projectRoot, atStart, atStop, MAX_DIFF_CHARS) : undefined;
   const checks: EvidenceParts["checks"][number][] = [];
   for (const run of input.checkRuns) {
     let tail = "";
@@ -151,12 +165,26 @@ async function buildEvidence(input: EvaluatorRunInput): Promise<string> {
     }
     checks.push({ checkId: run.checkId, status: run.status, ...(run.exitCode !== undefined ? { exitCode: run.exitCode } : {}), outputTail: tail });
   }
+  const waived = new Map((input.waived ?? []).map((item) => [item.id, item.reason]));
   return formatEvidence({
-    ...(input.requirements ? { requirements: input.requirements } : {}),
+    ...(input.requirements ? { requirements: input.requirements.filter((item) => !waived.has(item.id)), setAside: input.requirements.filter((item) => waived.has(item.id)).map((item) => ({ ...item, reason: waived.get(item.id)! })) } : {}),
     ...(diff ? { diff: { text: diff.diff, truncated: diff.truncated } } : {}),
     checks,
     claims: input.claims,
+    observed: await observedFacts({
+      projectRoot: input.projectRoot,
+      texts: [...(input.requirements ?? []).map((item) => item.description), ...input.claims.map((claim) => claim.summary)],
+      ...(atStart ? { atStart } : {}),
+    }),
   });
+}
+
+/**
+ * What every review model is told after the Profile's own prompt. Without the second part a reviewer failed a to-do
+ * about another repository because this project's diff held no deletions; it cannot see there, which is not a failure.
+ */
+export function reviewSystemPrompt(prompt: string): string {
+  return `${prompt}\n\nJudge only from the evidence below. Answer "unknown" when the evidence does not settle it. The evidence covers only this project folder: it cannot show work done in another repository or folder, on a website, in an installed program or in an outside service, so for such work a missing change here is not a failure: answer "unknown", not "fail". Give one short reason.`;
 }
 
 /** The real model call a review makes; the judge bench uses it as is. */
@@ -181,7 +209,7 @@ function defaultJudge(projectRoot: string, getEnvironment?: () => Promise<Provid
         schema: { type: "object", additionalProperties: false, required: ["verdict", "reason"], properties: { verdict: { type: "string", enum: ["pass", "fail", "unknown"] }, reason: { type: "string" } } },
       },
       messages: [
-        { role: "system", content: `${prompt}\n\nJudge only from the evidence below. Answer "unknown" when the evidence does not settle it. Give one short reason.` },
+        { role: "system", content: reviewSystemPrompt(prompt) },
         { role: "user", content: evidence },
       ],
     });

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { workingTreeFingerprint } from "@notched/adapter-claude-code";
 import type { GuardCheck } from "@notched/profiles";
 import { label, runGuard } from "../src/guards.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 /** A scratch git repository with the given files, and a fingerprint helper that keeps its index outside the repo. */
 interface Repo {
@@ -21,7 +21,7 @@ async function withRepo(files: Record<string, string>, fn: (repo: Repo) => Promi
   const dir = mkdtempSync(join(tmpdir(), "notched-edge-guards-"));
   const scratch = mkdtempSync(join(tmpdir(), "notched-edge-guards-index-"));
   try {
-    execFileSync("git", ["init", "-q"], { cwd: dir, windowsHide: true, stdio: "ignore" });
+    initRepo(dir);
     const put = (file: string, content: string) => {
       mkdirSync(dirname(join(dir, file)), { recursive: true });
       writeFileSync(join(dir, file), content);

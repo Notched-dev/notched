@@ -176,12 +176,24 @@ export function editionId(profile: ProfilePackage | ProfilePackageV2, intensityI
   return `${profile.metadata?.publisherId ?? UNPUBLISHED}/${profile.id === sector ? profile.id : `${profile.id}-${sector}`}-${intensityId}`;
 }
 
-/** Display name of an edition, for example "Bugfix: Proof First · General · Standard", or "General · Standard". */
+/**
+ * What people see for a level (decided 2026-12-19): Notched's three levels are Notch 1, 2 and 3, because a higher
+ * notch puts more into the run (stronger models, more planning and watching, a harder gate), not only a stricter gate.
+ * The ids (light, standard, strict) and each package's own label stay as they are: published versions are immutable
+ * and receipts record the id. A level with another id keeps its package label.
+ */
+const NOTCH_NAMES: Readonly<Record<string, string>> = { light: "Notch 1", standard: "Notch 2", strict: "Notch 3" };
+
+export function levelName(intensityId: string, packageLabel?: string): string {
+  return NOTCH_NAMES[intensityId] ?? packageLabel ?? intensityId;
+}
+
+/** Display name of an edition, for example "Bugfix: Proof First · General · Notch 2", or "General · Notch 2". */
 export function editionName(profile: ProfilePackage | ProfilePackageV2, intensityId: string): string {
   const intensity = profile.schemaVersion === "notched.profile/2" ? profile.editions.find((item) => item.id === intensityId) : profile.intensityVariants.find((item) => item.id === intensityId);
   const sector = profile.metadata?.sector ?? "general";
   const sectorName = sector.charAt(0).toUpperCase() + sector.slice(1).replaceAll("-", " ");
-  return [profile.displayName, ...(sectorName === profile.displayName ? [] : [sectorName]), intensity?.label ?? intensityId].join(" · ");
+  return [profile.displayName, ...(sectorName === profile.displayName ? [] : [sectorName]), levelName(intensityId, intensity?.label)].join(" · ");
 }
 
 function toEntry(profile: ProfilePackage, source: LibraryEntry["source"], packageHash: string): LibraryEntry {
@@ -201,7 +213,7 @@ function toEntry(profile: ProfilePackage, source: LibraryEntry["source"], packag
     defaultIntensityId: profile.defaultIntensityId,
     intensities: profile.intensityVariants.map((intensity) => ({
       id: intensity.id,
-      label: intensity.label,
+      label: levelName(intensity.id, intensity.label),
       editionId: editionId(profile, intensity.id),
       editionName: editionName(profile, intensity.id),
       steps: intensity.steps.map((step) => ({ id: step.id, role: step.role, mandatory: step.mandatory, ...(step.summary ? { summary: step.summary } : {}), ...(step.settings ? { settings: { ...step.settings } } : {}) })),
@@ -228,7 +240,7 @@ function toEntryV2(profile: ProfilePackageV2, source: LibraryEntry["source"], pa
     defaultIntensityId: profile.defaultEditionId,
     intensities: profile.editions.map((edition) => ({
       id: edition.id,
-      label: edition.label,
+      label: levelName(edition.id, edition.label),
       editionId: editionId(profile, edition.id),
       editionName: editionName(profile, edition.id),
       // What the edition runs, in order, as plain steps for the library and Desktop.

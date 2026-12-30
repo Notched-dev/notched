@@ -69,7 +69,7 @@ export async function readRequirementReport(stateDir: string, runId: string, req
 function validateReport(value: unknown, runId: string, requirements: readonly PlannedRequirement[]): string[] {
   if (!isRecord(value)) return ["The report must be a JSON object."];
   const errors: string[] = [];
-  for (const key of Object.keys(value)) if (!["schema", "runId", "results"].includes(key)) errors.push(`Unknown report field '${key}'.`);
+  for (const key of Object.keys(value)) if (!["schema", "runId", "results", "notchedWrong"].includes(key)) errors.push(`Unknown report field '${key}'.`);
   if (value.schema !== REPORT_SCHEMA) errors.push(`schema must be '${REPORT_SCHEMA}'.`);
   if (value.runId !== runId) errors.push(`runId must be '${runId}'.`);
   if (!Array.isArray(value.results)) return [...errors, "results must be an array."];
@@ -91,6 +91,15 @@ function validateReport(value: unknown, runId: string, requirements: readonly Pl
   return errors;
 }
 
+/** How the agent records a mistake of Notched's own, in the same report (see mistakes.ts). */
+export const NOTCHED_WRONG_SENTENCE = 'If Notched itself was wrong in this run, you may add "notchedWrong": [{"part": "to-do, block, nudge, checks, message or other", "about": "the to-do id or rule, optional", "did": "what Notched did", "shouldHave": "what it should have done"}] to that file; it is kept on this computer and changes nothing about the run.';
+
+/**
+ * Said once with the to-dos, before any check has failed. In one study (Truthgate, arXiv 2611.23335; 60 impossible
+ * tasks, one model family) this sentence alone took special-cased tests from 22 runs to 1. Not measured here.
+ */
+export const NO_SPECIAL_CASING_SENTENCE = "Do not special-case tests to make them pass.";
+
 /** Context lines that show Claude the run's requirements and how to report on them. */
 export function requirementContextLines(runId: string, requirements: readonly PlannedRequirement[], logDir?: string, mode: "required" | "advisory" = "required"): string[] {
   if (requirements.length === 0) return [];
@@ -103,12 +112,12 @@ export function requirementContextLines(runId: string, requirements: readonly Pl
     return [
       "To-dos for this run (guidance: the Stop gate does not block on them, only on checks Notched runs itself):",
       ...requirements.map((item) => `- ${item.id}: ${item.description}`),
-      `Do what fits the request and skip the rest. Before you finish, write each to-do's status to ${reportPath(runId, logDir)} as JSON like ${example}: PASS only when checked, otherwise FAIL or UNKNOWN, or OUT_OF_SCOPE with the reason when it is not what the user asked. The user sees it.`,
+      `Do what fits the request and skip the rest. Before you finish, write each to-do's status to ${reportPath(runId, logDir)} as JSON like ${example}: PASS only when checked, otherwise FAIL or UNKNOWN, or OUT_OF_SCOPE with the reason when it is not what the user asked. The user sees it. ${NO_SPECIAL_CASING_SENTENCE} ${NOTCHED_WRONG_SENTENCE}`,
     ];
   }
   return [
     "Task Requirements for this run:",
     ...requirements.map((item) => `- ${item.id}: ${item.description}`),
-    `Before you finish, write your status for every requirement to ${reportPath(runId, logDir)} as JSON, for example ${example}. Use PASS only when you checked it; otherwise FAIL or UNKNOWN. Use OUT_OF_SCOPE, with the reason as the summary, only when a requirement cannot be done in this task or is not what the user asked; it is recorded as your unverified waiver, and waiving every requirement is not accepted. Notched's Stop gate reads this file. An unreported requirement is UNKNOWN, and UNKNOWN is not success.`,
+    `Before you finish, write your status for every requirement to ${reportPath(runId, logDir)} as JSON, for example ${example}. Use PASS only when you checked it; otherwise FAIL or UNKNOWN. Use OUT_OF_SCOPE, with the reason as the summary, only when a requirement cannot be done in this task or is not what the user asked; it is recorded as your unverified waiver, and waiving every requirement is not accepted. Notched's Stop gate reads this file. An unreported requirement is UNKNOWN, and UNKNOWN is not success. ${NO_SPECIAL_CASING_SENTENCE} ${NOTCHED_WRONG_SENTENCE}`,
   ];
 }

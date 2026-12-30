@@ -5,7 +5,7 @@
 const WHERE = "Kept by Claude Code in its secure storage; Notched never writes or prints it.";
 
 export const PLUGIN_OPTIONS = {
-  openrouter_api_key: { variable: "OPENROUTER_API_KEY", type: "string", title: "OpenRouter key (optional)", description: `Many models through one key; Notched uses it first when it chooses models for your keys. Only Standard and Strict call models; Light needs no key. ${WHERE}`, sensitive: true },
+  openrouter_api_key: { variable: "OPENROUTER_API_KEY", type: "string", title: "OpenRouter key (optional)", description: `Many models through one key; Notched uses it first when it chooses models for your keys. Only Notch 2 and Notch 3 call models; Notch 1 needs no key. ${WHERE}`, sensitive: true },
   anthropic_api_key: { variable: "ANTHROPIC_API_KEY", type: "string", title: "Anthropic key (optional)", description: `For Council or Supervisor set to provider "anthropic" in ~/.notched/notched.council.json or notched.supervisor.json. ${WHERE}`, sensitive: true },
   openai_api_key: { variable: "OPENAI_API_KEY", type: "string", title: "OpenAI key (optional)", description: `For Council or Supervisor set to provider "openai". ${WHERE}`, sensitive: true },
   gemini_api_key: { variable: "GEMINI_API_KEY", type: "string", title: "Google Gemini key (optional)", description: `For Council or Supervisor set to provider "google". ${WHERE}`, sensitive: true },

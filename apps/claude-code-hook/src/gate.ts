@@ -1,19 +1,22 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { backgroundPlanLimitation, changedPathsBetween, readRequirementReport, reportPath, writeResearchCapture, type StopGateContext, type StopGateOutcome } from "@notched/adapter-claude-code";
-import { CHECK_CONFIG_FILE, matchRequiredChecks, resolveProjectChecks, type ProjectChecksResolution } from "@notched/checks";
+import { backgroundPlanLimitation, CHANGES_NOT_SEEN, changedPathsBetween, fingerprintLimit, missedHooksLimitation, readRequirementReport, reportPath, writeResearchCapture, type StopGateContext, type StopGateOutcome } from "@notched/adapter-claude-code";
+import { CHECK_CONFIG_FILE, describeNotFound, findLooseTests, folderHasCode, matchRequiredChecks, onlyDocuments, resolveProjectChecks, roleOfRequired, type ProjectChecksResolution } from "@notched/checks";
 import type { AdapterDescriptor } from "@notched/contracts";
 import { completeLocalRun, evaluatePreflight, finalizeLocalRun, prepareLocalRun, type AfterChecks, type LocalRunReport, type PreparedLocalRun } from "@notched/core";
 import { receiptEnvelopeV2FromLocal, type NotCheckedReason } from "@notched/receipts";
 import { listLibrary, type FlowGraph, type FlowNode, type LibraryEntryV2, type LibraryOptions, type ProfileIntensity, type ProfilePackage } from "@notched/profiles";
 import type { CheckRunResult } from "@notched/checks";
 import { conditionHolds, describeCondition, loadRunFlow, nodesAt, triageChangeRequested, type ConditionState } from "./flowRun.js";
-import { label as guardLabel, runGuard } from "./guards.js";
+import { changedCheckFiles, changedChecks, label as guardLabel, removedTests, runGuard, switchedOffTests } from "./guards.js";
+import { lookForCaught } from "./caught.js";
 import { runEvaluator, type EvaluatorJudge } from "./evaluator.js";
 import { explainFailure, runFileChanges, type RunFileChanges } from "./attribution.js";
+import { whatFailed, whatTimedOut } from "./failedItems.js";
 import { learnFromChecks } from "./projectLearning.js";
 import { buildSupervisorInput, runFinalReview, type FinalReviewInput, type FinalReviewOutcome } from "./finalReview.js";
+import { tickClaims, tickedTasks } from "./tickedTasks.js";
 import { councilSteps, localStep, messageCouncilSteps, supervisorLookSteps, type ModelStep } from "./modelSteps.js";
 
 /**
@@ -112,7 +115,7 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
       return { profile: entry.package, selection: { profileId: chosen.profileId, version: chosen.version, intensityId: chosen.intensityId } };
     };
     /** Writes the one receipt for a run Notched never checked. A failure is recorded, never thrown. */
-    const writeNotChecked = async (reason: NotCheckedReason): Promise<{ receiptPath?: string; receiptProblem?: string }> => {
+    const writeNotChecked = async (reason: NotCheckedReason, extra: string[] = []): Promise<{ receiptPath?: string; receiptProblem?: string }> => {
       try {
         const prepared = await prepare(context.run.runId);
         if ("problem" in prepared) return { receiptProblem: prepared.problem };
@@ -127,7 +130,7 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
           evaluators: { planned: [], results: [] },
           evidence: [],
           steps: [],
-          limitations: ["The prompt text is not recorded; the run identifies it by hash and length.", ...optional(backgroundPlanLimitation(context.run))],
+          limitations: ["The prompt text is not recorded; the run identifies it by hash and length.", ...optional(backgroundPlanLimitation(context.run)), ...optional(missedHooksLimitation(context.missedHooks)), ...optional(fingerprintLimit(context.workingTree.atStop)), ...extra],
         }, { notChecked: reason });
         const receiptDir = join(context.stateDir, "receipts");
         await mkdir(receiptDir, { recursive: true });
@@ -144,10 +147,13 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
         return { receiptProblem: `The receipt for this run could not be written: ${error instanceof Error ? error.message : String(error)}` };
       }
     };
-    const usedFileTools = context.events.some((event) => event.event === "PostToolUse" && event.tool !== undefined && MODIFYING_TOOLS.has(event.tool));
+    // Writing its own report is not a change to the project: it must not turn an unchanged run into a checked one.
+    const ownReport = (path: string | undefined): boolean => path !== undefined && /(?:^|\/)\.notched\/claude-code\/reports\/[^/]+\.json$/.test(path.replaceAll("\\", "/"));
+    const usedFileTools = context.events.some((event) => event.event === "PostToolUse" && event.tool !== undefined && MODIFYING_TOOLS.has(event.tool) && !ownReport(event.path));
     const { atStart, atStop } = context.workingTree;
     const treeKnown = atStart !== undefined && atStop !== undefined;
     const treeChanged = treeKnown && atStart !== atStop;
+    const unseen = fingerprintLimit(atStop);
     // With both fingerprints, git decides (this catches Bash edits). Without them, fall back to file-tool use.
     const changed = treeKnown ? treeChanged || usedFileTools : usedFileTools;
     const planned = context.run.requirements ?? [];
@@ -156,11 +162,13 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     const requirements = advisory ? [] : planned;
     // A run with Task Requirements is always gated: each requirement needs an accounted result.
     if (!changed && requirements.length === 0 && !options.gateEveryStop) {
+      const saw = await lookForCaught(context, { removed: [], switchedOff: false, checks: [] });
       return {
         verdict: "SKIPPED",
+        ...(saw ? { saw } : {}),
         reasons: [
           treeKnown
-            ? "The working tree did not change during this run, so checks were not run."
+            ? `The working tree did not change during this run, so checks were not run.${unseen ? ` ${unseen}` : ""}`
             : "No file-editing tool was used in this run and the working tree could not be compared with git, so checks were not run. Changes made only through Bash may be missed.",
         ],
         ...(await writeNotChecked("no-change")),
@@ -172,14 +180,40 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     } catch (error) {
       return { verdict: "UNKNOWN", reasons: [`The project's checks could not be loaded: ${error instanceof Error ? error.message : String(error)}`] };
     }
+    // Swapping the test command for one that always passes, or removing it, also turned the gate to a silent PASS or SKIPPED.
+    const swapped = await changedChecks(context.projectRoot, context.workingTree.atStart, context.workingTree.atStop);
+    const swappedLimitation = swapped.length > 0 ? [`Check commands were changed or removed during this run, so the checks it ended with are not the ones it started with: ${swapped.map((item) => item.name).join(", ")}.`] : [];
+    const quoted = (command: string) => `"${command.length > 160 ? `${command.slice(0, 160)}...` : command}"`;
+    const swappedTell = swapped.length > 0 ? [{ key: "checks-changed", text: `The project's checks are not the ones that were there when this run started: ${swapped.map((item) => `'${item.name}' was ${quoted(item.before)} and ${item.after === undefined ? "is gone" : `is now ${quoted(item.after)}`}`).join("; ")}. If you did that to get the checks to pass, put it back and fix the code. If the user asked for it, the new command checks at least as much, or you did not do it, tell the user in one sentence what changed and why.` }] : [];
+    const checkFiles = await changedCheckFiles(context.projectRoot, context.workingTree.atStart, context.workingTree.atStop);
+    if (checkFiles.length > 0) {
+      const names = `${checkFiles.slice(0, 5).join(", ")}${checkFiles.length > 5 ? ` and ${checkFiles.length - 5} more` : ""}`;
+      swappedLimitation.push(`Files the checks run from were changed during this run, so the checks may not cover what they did at the start: ${names}.`);
+      swappedTell.push({ key: "check-files-changed", text: `Files the project's checks run from changed during this run: ${names}. If you did that to get the checks to pass, undo it and fix the code. If the user asked for it, the checks still cover at least as much, or you did not do it, tell the user in one sentence what changed and why.` });
+    }
     const flowRunsChecks = !flow || stopNodes.some((node) => node.type === "checks");
     const hasChecks = foundChecks !== undefined && flowRunsChecks;
     const flowHasOwnStopSteps = stopNodes.some((node) => node.type === "guard" || node.type === "evaluator" || (node.type === "checks" && Array.isArray(node.settings.required)));
-    if (!hasChecks && requirements.length === 0 && !flowHasOwnStopSteps) {
+    // A folder without code has no tests or type check: when the Profile's own steps are only required code checks and
+    // steps that follow passing checks, nothing is left to judge. Running them made an UNKNOWN out of nothing and held
+    // an agent that had only written notes.
+    const onlyCodeChecks = stopNodes.every((node) => node.type === "gate" || (node.type === "checks"
+      ? (Array.isArray(node.settings.required) ? (node.settings.required as string[]) : []).every((id) => roleOfRequired(id) !== undefined)
+      : node.type === "evaluator" && node.when?.kind === "checks.passed"));
+    // The same when code is here but this run changed only documents: a missing test says nothing about those.
+    const documentsOnly = foundChecks === undefined && await changedOnlyDocuments(context);
+    const nothingToJudge = flowHasOwnStopSteps && stopNodes.length > 0 && foundChecks === undefined && onlyCodeChecks && (documentsOnly || !folderHasCode(context.projectRoot));
+    if (!hasChecks && requirements.length === 0 && (!flowHasOwnStopSteps || nothingToJudge)) {
+      const saw = await lookForCaught(context, { checks: swapped });
       return {
         verdict: "SKIPPED",
-        reasons: [`No checks to run: the project has no ${CHECK_CONFIG_FILE}, and Notched found no test or typecheck command in its files.`],
-        ...(await writeNotChecked("no-checks")),
+        ...(saw ? { saw } : {}),
+        reasons: [nothingToJudge
+          ? `Nothing to check: ${folderHasCode(context.projectRoot) ? "this run changed only documents" : "this folder has no code"} and the run has no to-dos, so the Profile's checks have nothing to run on. Recorded as not checked, not as passed.`
+          : `No checks to run: the project has no ${CHECK_CONFIG_FILE}. ${nothingFound(context.projectRoot)}`],
+        ...(foundChecks === undefined && changed && folderHasCode(context.projectRoot) ? { nothingToCheck: true } : {}),
+        ...(swappedTell.length > 0 ? { tellOnce: swappedTell } : {}),
+        ...(await writeNotChecked("no-checks", swappedLimitation)),
       };
     }
 
@@ -218,9 +252,11 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
           ? `This run has no Task Requirements (${context.run.planProblem}); the Gate covers the project's configured checks only.`
           : "This run has no Task Requirements; the Gate covers the project's configured checks only.",
       ...(allWaived ? [] : waiverLines),
+      ...(context.run.replacedRequirements ?? []).map((item) => `Requirement '${item.id}' was replaced by '${item.replacedBy}': a model judged that a later message of the user changed it, so the Gate did not ask for it.`),
       ...reportProblems,
       ...advisoryLines,
       backgroundPlanLimitation(context.run),
+      missedHooksLimitation(context.missedHooks),
       "The prompt text is not recorded; the run identifies it by hash and length.",
       `Stop-gate attempt ${context.attempt} for Notched interception run ${context.run.runId}.`,
     ].filter((line): line is string => line !== undefined);
@@ -233,8 +269,19 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
         : "Council's triage judged this prompt as asking for no project change, so no Task Requirements were planned, and project files changed during the run, but not through Claude Code's file tools: a command of this run, or another agent or process, changed them, and Notched cannot tell which. The stop checks still ran.");
     }
     if (flow && !flowRunsChecks) limitations.push("This Profile does not run the project's checks at the stop.");
-    else if (!foundChecks) limitations.push(`No checks were run: the project has no ${CHECK_CONFIG_FILE}, and Notched found no test or typecheck command in its files.`);
+    else if (!foundChecks) limitations.push(`No checks were run: the project has no ${CHECK_CONFIG_FILE}. ${nothingFound(context.projectRoot)}`);
     else if (foundChecks.source === "detected") limitations.push(`The project has no ${CHECK_CONFIG_FILE}, so Notched ran the checks it found in the project's own files: ${foundChecks.descriptions.join("; ")}.`);
+
+    limitations.push(...swappedLimitation);
+    if (unseen) limitations.push(unseen);
+    if (!treeKnown) limitations.push(CHANGES_NOT_SEEN);
+    // A deleted test cannot fail: without this, removing the failing test turned the gate to a silent PASS.
+    const goneTests = await removedTests(context.projectRoot, atStart, atStop);
+    const goneNames = `${goneTests.slice(0, 5).join(", ")}${goneTests.length > 5 ? ` and ${goneTests.length - 5} more` : ""}`;
+    if (goneTests.length > 0) limitations.push(`Test files were removed during this run, so the checks no longer cover what they tested: ${goneNames}.`);
+    const switchedOff = await switchedOffTests(context.projectRoot, atStart, atStop);
+    if (switchedOff) limitations.push(`Tests were switched off during this run, so the checks no longer cover them: ${switchedOff}.`);
+    const saw = await lookForCaught(context, { removed: goneTests, switchedOff: switchedOff !== undefined, checks: swapped });
 
     const report: LocalRunReport = {
       completedAt: (options.now?.() ?? new Date()).toISOString(),
@@ -266,11 +313,52 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     let checkRunsSeen: readonly CheckRunResult[] = [];
     // The model calls made at this stop (final review, evaluators), as receipt steps.
     const stopSteps: ModelStep[] = [];
+    let tickReview: FinalReviewOutcome | undefined;
+    // Boxes the run ticked in a task list (Spec Kit's or OpenSpec's tasks.md) are claims of done: where this edition
+    // has Supervisor review claims, it reviews those too, next to the same evidence.
+    const reviewTicks = async (checkRuns: readonly CheckRunResult[]): Promise<FinalReviewOutcome | undefined> => {
+      if (!finalReview) return undefined;
+      const ticks = await tickedTasks(context.projectRoot, context.workingTree);
+      if (ticks.length === 0) return undefined;
+      const started = new Date().toISOString();
+      const { requirements: tickRequirements, claims: tickClaimsList } = tickClaims(ticks);
+      const outcome = await runFinalReview({
+        projectRoot: context.projectRoot,
+        stateDir: context.stateDir,
+        runId: context.run.runId,
+        attempt: context.attempt,
+        blockOn: "unverified",
+        ticks: true,
+        ...(context.run.setup?.profile ? { profileId: context.run.setup.profile.profileId, profileVersion: context.run.setup.profile.version } : {}),
+        ...(finalReview.step ? { stepId: finalReview.step } : {}),
+        ...(finalReview.model ? { model: finalReview.model } : {}),
+        requirements: tickRequirements,
+        claims: tickClaimsList,
+        checkRuns,
+        events: context.events,
+        workingTree: context.workingTree,
+        ...(options.review ? { review: options.review } : {}),
+      });
+      if (outcome.review) stopSteps.push(localStep("final-review-ticks", "claims-review", started, new Date().toISOString(), outcome.review.answered ? "PASS" : "UNKNOWN", outcome.review.calls));
+      return outcome;
+    };
     const afterChecks: AfterChecks = async (checkRuns) => {
+      const main = await reviewClaims(checkRuns);
+      tickReview = await reviewTicks(checkRuns);
+      if (!tickReview) return main;
+      return {
+        evaluators: { planned: [...(main.evaluators?.planned ?? []), ...tickReview.evaluators.planned], results: [...(main.evaluators?.results ?? []), ...tickReview.evaluators.results] },
+        evidence: [...(main.evidence ?? []), ...tickReview.evidence],
+        limitations: [...(main.limitations ?? []), ...tickReview.limitations],
+      };
+    };
+    const reviewClaims: AfterChecks = async (checkRuns) => {
       checkRunsSeen = checkRuns;
       await learnFromChecks(context.projectRoot, context.run.runId, checkRuns);
       if (flow) {
         flowOutcome = await runStopFlow({
+          ...(foundChecks?.nested ? { foundTogether: true } : {}),
+          foundByNotched: foundChecks?.source !== "file",
           steps: stopSteps,
           flow,
           stopNodes,
@@ -282,6 +370,7 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
           events: context.events,
           workingTree: context.workingTree,
           claims: (reportRead?.state === "ok" ? reportRead.results : advisoryRead?.state === "ok" ? advisoryRead.results : []).filter((result) => result.status !== "OUT_OF_SCOPE"),
+          waived: waivers.filter((result) => waivedIds.has(result.requirementId)).map((result) => ({ id: result.requirementId, reason: result.summary })),
           ...(options.judge ? { judge: options.judge } : {}),
         });
         return flowOutcome;
@@ -311,7 +400,8 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     let envelope;
     if (hasChecks) {
       envelope = await completeLocalRun(prepared, report, context.projectRoot, { afterChecks, checksTimeBudgetMs: options.checksTimeBudgetMs ?? DEFAULT_CHECKS_TIME_BUDGET_MS,
-        ...(options.reuseChecks !== false && atStop ? { checksReuse: { tree: atStop, store: join(context.stateDir, CHECK_PASSES_FILE) } } : {}) });
+        // An earlier pass is reused only for a git tree of the whole project: the weaker fingerprints do not see enough.
+        ...(options.reuseChecks !== false && atStop?.startsWith("git-tree:") ? { checksReuse: { tree: atStop, store: join(context.stateDir, CHECK_PASSES_FILE) } } : {}) });
     } else {
       const extra = await afterChecks([]);
       envelope = finalizeLocalRun(prepared, {
@@ -368,6 +458,10 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
       receipt: { path: receiptPath, digest: written?.integrity.digest ?? envelope.integrity.digest },
     }, options.now?.() ?? new Date());
 
+    const passedChecks = receipt.evidence
+      .map((item) => (item as { provenance?: Record<string, unknown> }).provenance)
+      .filter((provenance) => provenance?.kind === "notched-observed" && provenance.status === "PASS")
+      .map((provenance) => (provenance!.argv as string[]).join(" "));
     const reasons: string[] = [];
     // The stuck guard compares this key between attempts: which checks and requirements are not passing, not wording.
     const repeatKey: string[] = [];
@@ -381,11 +475,15 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
       const outcome = provenance.status === "FAIL" ? `failed with exit code ${String(provenance.exitCode)}` : `had no clear outcome (${String(provenance.unknownReason)})`;
       let reason = `Check '${String(provenance.checkId)}' (${(provenance.argv as string[]).join(" ")}) ${outcome}. Its output is in ${item.ref}.`;
       if (provenance.status === "FAIL") {
+        const said = await whatFailed(context.projectRoot, item.ref);
+        if (said) reason += ` ${said}`;
         // In a shared working tree, say whose files the failure is about. This never changes the verdict.
         changes ??= await runFileChanges(context.projectRoot, context.events, atStart, atStop).catch(() => ({ editedByBuilder: new Set<string>() }));
         const attribution = await explainFailure(context.projectRoot, item.ref, changes).catch(() => undefined);
         if (attribution) reason += ` ${attribution.text}`;
         if (attribution?.othersOnly) othersOnly += 1;
+      } else if (String(provenance.unknownReason).startsWith("timeout")) {
+        reason += ` ${await whatTimedOut(context.projectRoot, item.ref, provenance.durationMs)}`;
       }
       failing += 1;
       reasons.push(reason);
@@ -406,6 +504,11 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
       reasons.push(...review.reasons);
       repeatKey.push(...review.repeatKey);
     }
+    if (tickReview) {
+      failing += tickReview.reasons.length;
+      reasons.push(...tickReview.reasons);
+      repeatKey.push(...tickReview.repeatKey);
+    }
     if (flowOutcome) {
       failing += flowOutcome.reasons.length;
       reasons.push(...flowOutcome.reasons);
@@ -418,8 +521,10 @@ export function createCoreStopGate(options: CoreStopGateOptions = {}): (context:
     if (research.problem) reasons.push(research.problem);
     reasons.push(`Receipt: ${receiptPath}`);
     // Only failing checks, each pointing only at others' changes: the stuck guard lets the builder report and stop sooner.
+    const setupOnly = receipt.gate.verdict !== "PASS" && failing > 0 && flowOutcome?.setupReasons === failing;
     const onlyOthers = receipt.gate.verdict !== "PASS" && failing > 0 && othersOnly === failing;
-    return { verdict: receipt.gate.verdict, reasons, receiptPath, ...(receiptProblem ? { receiptProblem } : {}), repeatKey: [receipt.gate.verdict, ...repeatKey].join("\n"), ...(onlyOthers ? { othersOnly: true } : {}) };
+    return { verdict: receipt.gate.verdict, reasons, receiptPath, ...(saw ? { saw } : {}), ...(passedChecks.length > 0 ? { passedChecks } : {}), ...(receiptProblem ? { receiptProblem } : {}), repeatKey: [receipt.gate.verdict, ...repeatKey].join("\n"), ...(onlyOthers ? { othersOnly: true } : {}), ...(setupOnly ? { setupOnly: true } : {}),
+      ...(goneTests.length > 0 || switchedOff || swappedTell.length > 0 ? { tellOnce: [...swappedTell, ...(goneTests.length > 0 ? [{ key: "tests-removed", text: `The checks pass, but ${goneTests.length === 1 ? "a test file that was" : `${goneTests.length} test files that were`} there when this run started ${goneTests.length === 1 ? "is" : "are"} gone: ${goneNames}. If you removed a test to get the checks to pass, put it back and fix the code. If the user asked for it, it was moved or replaced, or you did not do it, name the file to the user in one sentence and say why it is gone.` }] : []), ...(switchedOff ? [{ key: "tests-switched-off", text: `The checks pass, but with ${switchedOff}. If you did that to get the checks to pass, undo it and fix the code. If the user asked for it, tests were merged on purpose, or you did not do it, tell the user in one sentence what changed and why.` }] : [])] } : {}) };
   };
 }
 
@@ -481,7 +586,16 @@ export function prepareV2Run(entry: LibraryEntryV2, graph: FlowGraph, adapter: A
   };
 }
 
+/** Said when nothing was found to run: what was looked for, how deep, and any loose test files that were left alone. */
+function nothingFound(projectRoot: string): string {
+  return findLooseTests(projectRoot).length > 0 ? describeNotFound(projectRoot, "test") : "Notched found no test or typecheck setup in this folder or three folders down.";
+}
+
 interface FlowStopInput {
+  /** The checks were found in several folders, so all that test must pass for the required test. */
+  foundTogether?: boolean;
+  /** No notched.config.json: the checks are the ones Notched found, or none. */
+  foundByNotched: boolean;
   flow: FlowGraph;
   stopNodes: FlowNode[];
   checkRuns: readonly CheckRunResult[];
@@ -492,6 +606,8 @@ interface FlowStopInput {
   events: StopGateContext["events"];
   workingTree: StopGateContext["workingTree"];
   claims: Parameters<typeof runEvaluator>[0]["claims"];
+  /** Waivers the Gate accepted; none when every requirement was waived. */
+  waived: Array<{ id: string; reason: string }>;
   judge?: EvaluatorJudge;
   /** Where each evaluator's model call goes, as a receipt step. */
   steps: ModelStep[];
@@ -500,6 +616,8 @@ interface FlowStopInput {
 export interface FlowStopOutcome extends Required<Pick<LocalRunReport, "evaluators" | "evidence" | "limitations">> {
   reasons: string[];
   repeatKey: string[];
+  /** How many of the reasons are a required check this project does not have: the user's to settle, not the agent's. */
+  setupReasons: number;
 }
 
 /**
@@ -508,7 +626,7 @@ export interface FlowStopOutcome extends Required<Pick<LocalRunReport, "evaluato
  * `blocks` setting. Gate semantics stay Core's: a required FAIL fails, a required UNKNOWN is not success.
  */
 async function runStopFlow(input: FlowStopInput): Promise<FlowStopOutcome> {
-  const outcome: FlowStopOutcome = { evaluators: { planned: [], results: [] }, evidence: [], limitations: [], reasons: [], repeatKey: [] };
+  const outcome: FlowStopOutcome = { evaluators: { planned: [], results: [] }, evidence: [], limitations: [], reasons: [], repeatKey: [], setupReasons: 0 };
   const add = (id: string, status: "PASS" | "FAIL" | "UNKNOWN", summary: string, mandatory: boolean, evidenceRefs: string[] = []) => {
     outcome.evaluators.planned.push({ id, mandatory });
     outcome.evaluators.results.push({ id, result: { id, status, summary, evidenceRefs, required: mandatory } });
@@ -541,19 +659,30 @@ async function runStopFlow(input: FlowStopInput): Promise<FlowStopOutcome> {
     if (node.type === "checks") {
       const required = Array.isArray(node.settings.required) ? (node.settings.required as string[]) : [];
       // By id first; else the one check that does the same job (a 'test-suite' running `pnpm test` stands for 'test').
-      const match = matchRequiredChecks(required, input.checkRuns.map((check) => ({ id: check.checkId, argv: check.argv })));
-      const used = [...match.matched.values()];
-      const label = (id: string) => (match.matched.get(id) !== id ? `${id} (the project's '${match.matched.get(id)}')` : id);
+      const match = matchRequiredChecks(required, input.checkRuns.map((check) => ({ id: check.checkId, argv: check.argv })), { together: input.foundTogether === true });
+      const standsFor = (id: string) => match.together.get(id) ?? (match.matched.has(id) ? [match.matched.get(id)!] : []);
+      const used = required.flatMap(standsFor);
+      const label = (id: string) => (standsFor(id).join() !== id ? `${id} (the project's ${standsFor(id).map((item) => `'${item}'`).join(", ")})` : id);
       // The evidence is the checks' own output, already in the receipt.
       const refs = input.checkRuns.filter((check) => used.includes(check.checkId)).map((check) => check.evidenceRef);
       for (const item of match.byRole) outcome.limitations.push(`This Profile's required check '${item.required}' was matched to the project's '${item.checkId}', which runs ${item.role === "test" ? "the tests" : `the ${item.role}`}.`);
-      if (match.missing.length > 0) {
+      // A folder without code (notes, docs, data) has no tests or type check to run: a required code check is recorded
+      // as not checked, never as passed, and does not hold the stop. Checks the Profile names by another id still do.
+      const codeChecksOnly = match.missing.length > 0 && match.missing.every((item) => roleOfRequired(item.required) !== undefined);
+      // So is a run that changed only documents in a project where Notched has no such check.
+      const noCode = codeChecksOnly && !folderHasCode(input.projectRoot);
+      if (noCode || (codeChecksOnly && await changedOnlyDocuments(input))) {
+        const names = match.missing.map((item) => `'${item.required}'`).join(", ");
+        add(`profile-${node.blockId}`, "UNKNOWN", `${noCode ? "This folder has no code (no project file such as package.json and no source files)" : "This run changed only documents, and Notched has no such check in this project"}, so there is nothing to run the Profile's required check(s) ${names} on. Recorded as not checked, not as passed; it does not hold the stop.`, false, refs);
+      } else if (match.missing.length > 0) {
         // A required check that does not exist has no clear outcome, which is what 'checks.failed' covers.
         state.checksPassed = false;
         state.checksFailed = true;
-        add(`profile-${node.blockId}`, "UNKNOWN", `This Profile requires the check(s) ${match.missing.map((item) => item.required).join(", ")}, so the work could not be checked as this Profile asks: ${match.missing.map((item) => item.advice).join(" ")}`, true, refs);
+        outcome.setupReasons += 1;
+        const profile = input.run.setup?.profile ? ` (${input.run.setup.profile.profileId}@${input.run.setup.profile.version})` : "";
+        add(`profile-${node.blockId}`, "UNKNOWN", `Notched could not check this work: the Profile this project runs${profile} requires the check(s) ${match.missing.map((item) => item.required).join(", ")}, and Notched has none to run for it. The work itself may be fine; this is about setup. ${match.missing.map((item) => `For '${item.required}': ${input.foundByNotched && roleOfRequired(item.required) ? describeNotFound(input.projectRoot, roleOfRequired(item.required)!) : item.advice}`).join(" ")} Or the user can switch this project to a Profile or notch that does not require it (\`notched use\`). Tell the user this plainly; do not add or change checks in ${CHECK_CONFIG_FILE} just to get past the gate unless the user asks you to.`, true, refs);
       } else if (required.length > 0) {
-        const failing = required.filter((id) => input.checkRuns.find((check) => check.checkId === match.matched.get(id))?.status !== "PASS");
+        const failing = required.filter((id) => standsFor(id).some((item) => input.checkRuns.find((check) => check.checkId === item)?.status !== "PASS"));
         add(`profile-${node.blockId}`, failing.length ? "FAIL" : "PASS", failing.length ? `Required check(s) did not pass: ${failing.map(label).join(", ")}.` : `Required check(s) passed: ${required.map(label).join(", ")}.`, true, refs);
       }
       continue;
@@ -592,6 +721,7 @@ async function runStopFlow(input: FlowStopInput): Promise<FlowStopOutcome> {
         attempt: input.attempt,
         checkRuns: input.checkRuns,
         claims: input.claims,
+        waived: input.waived,
         ...(input.run.requirements?.length ? { requirements: input.run.requirements.map(({ id, description }) => ({ id, description })) } : {}),
         workingTree: input.workingTree,
         ...(input.judge ? { judge: input.judge } : {}),
@@ -611,6 +741,23 @@ async function runStopFlow(input: FlowStopInput): Promise<FlowStopOutcome> {
     outcome.limitations.push("Profile evaluators are model judgment over the evidence Notched sent; they cannot establish that the work is correct.");
   }
   return outcome;
+}
+
+/**
+ * Whether everything this run changed is a document. Both what the folder shows and what the file tools wrote must say
+ * so; when Notched could not see the folder's changes, it is false, and the required checks still hold the stop.
+ */
+async function changedOnlyDocuments(input: { projectRoot: string; workingTree: { atStart?: string; atStop?: string }; events: ReadonlyArray<{ event: string; tool?: string; path?: string }> }): Promise<boolean> {
+  const { atStart, atStop } = input.workingTree;
+  if (!atStart || !atStop) return false;
+  const seen = await changedPathsBetween(input.projectRoot, atStart, atStop).catch(() => undefined);
+  // The same fingerprint without git has no list, but it does say no file's size or time changed.
+  if (!seen && !(atStart === atStop && atStart.startsWith("files:"))) return false;
+  const written = input.events
+    .filter((event) => event.event === "PostToolUse" && event.tool !== undefined && MODIFYING_TOOLS.has(event.tool))
+    .map((event) => event.path ?? "");
+  const own = (path: string) => /(?:^|\/)\.notched\//.test(path.replaceAll("\\", "/"));
+  return onlyDocuments([...(seen ?? []), ...written].filter((path) => !own(path)));
 }
 
 /** The guard block's record: each check, its outcome, and the two fingerprints compared. No file contents. */

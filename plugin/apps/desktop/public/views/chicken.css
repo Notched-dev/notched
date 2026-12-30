@@ -1,0 +1,36 @@
+/* The chicken in the run list (lib/chicken.js). */
+.runs-caught { grid-template-columns: 80px minmax(0, 1fr) auto; }
+.runs-caught-link { color: inherit; text-decoration: none; }
+.runs-caught-link:hover .row-title { text-decoration: underline; text-underline-offset: 3px; }
+.runs-caught .row-end { flex-wrap: wrap; }
+.chicken { width: 80px; height: 64px; display: grid; place-items: center; }
+.chicken-art { height: 64px; width: auto; display: block; }
+@media (max-width: 760px) {
+  .runs-caught { grid-template-columns: 80px minmax(0, 1fr); }
+  .runs-caught .row-end { grid-column: 2; justify-content: flex-start; }
+}
+button.chicken { padding: 0; border: 0; background: transparent; cursor: pointer; border-radius: var(--radius-sm); }
+.chicken-frame, .chicken-lids { opacity: 0; }
+.chicken-frame-0 { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  /* Two seconds of running when the list opens, and again when pointed at: five rounds of four frames. */
+  .chicken-runs .chicken-frame-0 { animation: chicken-frame-0 0.4s step-end 5; }
+  .chicken-runs .chicken-frame-1 { animation: chicken-frame-1 0.4s step-end 5; }
+  .chicken-runs .chicken-frame-2 { animation: chicken-frame-2 0.4s step-end 5; }
+  .chicken-runs .chicken-frame-3 { animation: chicken-frame-3 0.4s step-end 5; }
+  .chicken-runs .chicken-loose { animation: chicken-loose 1s steps(6) 2; }
+  /* With its head on it only blinks. */
+  .chicken-lids { animation: chicken-blink 5s step-end infinite; }
+  .chicken.hop .chicken-art { animation: chicken-hop 0.42s ease-out; }
+}
+@keyframes chicken-frame-0 { 0% { opacity: 1; } 25%, 100% { opacity: 0; } }
+@keyframes chicken-frame-1 { 0% { opacity: 0; } 25% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes chicken-frame-2 { 0% { opacity: 0; } 50% { opacity: 1; } 75%, 100% { opacity: 0; } }
+@keyframes chicken-frame-3 { 0% { opacity: 0; } 75%, 100% { opacity: 1; } }
+@keyframes chicken-loose { from { transform: none; opacity: 1; } to { transform: translate(-6px, 6px); opacity: 0; } }
+@keyframes chicken-blink { 0% { opacity: 0; } 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+@keyframes chicken-hop { 0%, 100% { transform: none; } 40% { transform: translateY(-9px) rotate(-5deg); } 75% { transform: translateY(1px); } }
+.dialog.chicken-share { width: min(720px, 100%); }
+.chicken-share canvas { display: block; width: 100%; height: auto; border-radius: var(--radius-sm); }
+.chicken-share .dialog-body p { margin: 10px 0 0; }
+.chicken-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }

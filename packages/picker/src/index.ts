@@ -121,31 +121,31 @@ export async function pickEdition(input: { projectRoot: string; entries: readonl
     if (!checksConfigured) {
       if (edition === "light") {
         score += 50;
-        reasons.push("Placeholder rule (unresearched): no valid project checks are configured, so Light is the cautious starting point; set up checks before choosing a stricter level.");
+        reasons.push("Placeholder rule (unresearched): no valid project checks are configured, so Notch 1 is the cautious starting point; set up checks before choosing a higher notch.");
       } else {
         score -= 30;
-        reasons.push("Placeholder rule (unresearched): no valid project checks are configured; set up checks before choosing a level stricter than Light.");
+        reasons.push("Placeholder rule (unresearched): no valid project checks are configured; set up checks before choosing a notch above 1.");
       }
     } else if (!hasCouncil && edition !== "light") {
       score -= 30;
-      reasons.push("Placeholder rule (unresearched): Standard and Strict use Council planning, but there is no notched.council.json in the project or in Notched's per-machine folder.");
+      reasons.push("Placeholder rule (unresearched): Notch 2 and Notch 3 use Council planning, but there is no notched.council.json in the project or in Notched's per-machine folder.");
     } else if (edition === "standard") {
       score += 25;
-      reasons.push(`Placeholder rule (unresearched): ${checkSource === "detected" ? "the Stop gate will run checks found in the project's files" : "checks are configured"} and Council is available, so Standard is the ordinary starting point.`);
+      reasons.push(`Placeholder rule (unresearched): ${checkSource === "detected" ? "the Stop gate will run checks found in the project's files" : "checks are configured"} and Council is available, so Notch 2 is the ordinary starting point.`);
     } else if (edition === "light") {
       score += 10;
-      reasons.push("Placeholder rule (unresearched): Light remains available when a lower-intervention starting point is preferred.");
+      reasons.push("Placeholder rule (unresearched): Notch 1 remains available when a lower-intervention starting point is preferred.");
     } else if (edition === "strict") {
       score += 15;
-      reasons.push("Placeholder rule (unresearched): Strict is available when every planned requirement should be accounted for.");
+      reasons.push("Placeholder rule (unresearched): Notch 3 is available when every planned requirement should be accounted for.");
     }
 
     if (signals.riskyAreas.length > 0) {
       if (edition === "strict" && checksConfigured && hasCouncil && !supervisorMissing) {
         score += 50;
-        reasons.push(`Placeholder rule (unresearched): detected risky areas (${signals.riskyAreas.join(", ")}) favor Strict once checks and Council are configured.`);
+        reasons.push(`Placeholder rule (unresearched): detected risky areas (${signals.riskyAreas.join(", ")}) favor Notch 3 once checks and Council are configured.`);
       } else if (edition === "light") {
-        reasons.push(`Placeholder rule (unresearched): risky areas were detected (${signals.riskyAreas.join(", ")}); consider Strict after checks and Council are ready.`);
+        reasons.push(`Placeholder rule (unresearched): risky areas were detected (${signals.riskyAreas.join(", ")}); consider Notch 3 after checks and Council are ready.`);
       }
     } else if (signals.testFileCount === 0) {
       reasons.push("Placeholder rule (unresearched): no test-like file names were found; confirm the project has an appropriate verification path.");

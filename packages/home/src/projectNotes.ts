@@ -3,13 +3,13 @@
 // Notes live in `<home>/projects/<project id>/notes.json`, outside the repository: the agent cannot edit them (they
 // are not in its project), a commit never carries them, and every worktree or fresh clone of the same project shares
 // them. They never go to Notched Hosted to be stored, and never into receipts; a model sees them only as part of one
-// call's input, like the project facts. The founder's decision, 2026-12-18: "always local, even for hosted".
+// call's input, like the project facts. Decided 2026-12-18: always local, also with Hosted.
 //
 // Each note is one short fact with where it came from. Learned notes fade when no run has confirmed them for
 // FADE_AFTER_DAYS; a note a person wrote (`pinned`) never fades. See docs/context-engineering.md.
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { notchedHome, projectKey } from "./index.js";
@@ -90,6 +90,35 @@ export function normalizeRemote(url: string): string | undefined {
  * else its git common directory (worktrees of one clone share it), else the folder itself.
  */
 export async function identifyProject(projectRoot: string): Promise<ProjectNotesFile["project"] & { id: string }> {
+  // One stop asks several times. The answer is kept while the repository's config file is unchanged.
+  const stamp = await configStamp(resolve(projectRoot));
+  if (stamp === undefined) return askGitWhichProject(projectRoot);
+  const known = identities.get(stamp);
+  if (known) return { ...known };
+  const found = await askGitWhichProject(projectRoot);
+  identities.set(stamp, found);
+  return { ...found };
+}
+
+const identities = new Map<string, ProjectNotesFile["project"] & { id: string }>();
+
+/** The folder's own repository config and when it last changed; undefined (ask git) when the folder is not a repository's top. */
+async function configStamp(root: string): Promise<string | undefined> {
+  try {
+    let gitDir = join(root, ".git");
+    if ((await stat(gitDir)).isFile()) {
+      // A worktree: its .git file points to a folder whose "commondir" points to the shared one.
+      gitDir = resolve(root, (await readFile(gitDir, "utf8")).replace(/^gitdir:\s*/, "").trim());
+      gitDir = resolve(gitDir, (await readFile(join(gitDir, "commondir"), "utf8")).trim());
+    }
+    const config = await stat(join(gitDir, "config"));
+    return `${root}\0${config.mtimeMs}\0${config.size}`;
+  } catch {
+    return undefined;
+  }
+}
+
+async function askGitWhichProject(projectRoot: string): Promise<ProjectNotesFile["project"] & { id: string }> {
   const git = async (args: string[]) => (await run("git", args, { cwd: projectRoot, timeout: 3_000, windowsHide: true })).stdout.trim();
   const lastPath = resolve(projectRoot);
   const id = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);

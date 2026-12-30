@@ -1,7 +1,8 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
-import { ensurePluginDefaults, notchedInstallStatus, PLUGIN_DUPLICATE_MESSAGE, pluginSwitch, recordPluginState, usePluginKeys } from "@notched/adapter-claude-code";
+import { ensurePluginDefaults, notchedInstallStatus, PLUGIN_DUPLICATE_MESSAGE, pluginSwitch, readPluginState, recordPluginState, usePluginKeys } from "@notched/adapter-claude-code";
+import { resolveProjectChecks } from "@notched/checks";
 import { validateCouncilConfig } from "@notched/council";
 import { findConfigFile, isNonProjectFolder } from "@notched/home";
 import { loadProviderEnvironment, providerReady, type ProviderId } from "@notched/models";
@@ -12,7 +13,7 @@ import { validateSupervisorConfig } from "@notched/supervisor";
  * Run as a Claude Code plugin (`--plugin`): takes the key from the plugin's settings, steps aside where Notched is also
  * installed with `notched install` (saying so once per session) or where the project has its own Notched hooks, and
  * on a session's start or a prompt sets up the per-machine defaults a plugin user never installed. Returns true when
- * the hook should do nothing more; `say` receives a JSON answer for Claude Code (the duplicate notice).
+ * the hook should do nothing more; `say` receives a JSON answer for Claude Code (the duplicate notice, or the hello).
  */
 export async function pluginStepsAside(stdin: string, say: (json: string) => void, environment: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const pluginSettings = usePluginKeys(environment);
@@ -31,9 +32,22 @@ export async function pluginStepsAside(stdin: string, say: (json: string) => voi
     const autoModels = pluginSwitch("auto_models", true, environment);
     if (autoModels) await applyAutoModels({ environment, projectRoot: root, templateRoot: pluginRoot });
     await ensurePluginDefaults({ pluginRoot, hasKey: () => modelSettingsReady(root, environment), environment });
-    await recordPluginState({ keyInPluginSettings: pluginSettings.length > 0, pluginSettings, autoModels, pluginRoot }, new Date(), environment);
+    const welcome = event === "SessionStart" && !(await readPluginState(environment))?.welcomed;
+    await recordPluginState({ keyInPluginSettings: pluginSettings.length > 0, pluginSettings, autoModels, pluginRoot, ...(welcome ? { welcomed: true } : {}) }, new Date(), environment);
+    if (welcome) say(JSON.stringify({ systemMessage: await welcomeMessage(root) }));
   }
   return false;
+}
+
+/** Said once per machine, at the plugin's first session: without it, a user whose checks pass never sees Notched. */
+async function welcomeMessage(root: string): Promise<string> {
+  const found = await resolveProjectChecks(root).then((value) => value?.config.checks ?? [], () => "unreadable" as const);
+  const here = found === "unreadable"
+    ? "When Claude says it is done, Notched first runs the project's own checks. This project's notched.config.json cannot be read, so fix that file first."
+    : found.length > 0
+      ? `When Claude says it is done here, Notched first runs ${found.map((check) => check.command.join(" ")).join(" and ")}. If that fails, Claude goes back to work.`
+      : "When Claude says it is done, Notched first runs the project's own tests and type check. It found none in this project, so there is nothing to check here yet.";
+  return `Notched is on. ${here} More: /notched:status`;
 }
 
 /**

@@ -69,6 +69,7 @@ $env:NOTCHED_HOME="$env:TEMP\libfix-home"; pnpm --filter @notched/desktop start
   packages, not hand-made copies.
 - **Every write is two steps**: a preview that returns a single-use token valid for two minutes, then an apply with
   `{ token, confirm: true }`. The page never writes files.
+  Two small marks save at once, without a preview: Right or Wrong (and "I asked for this") on a run, and the chicken switch.
 - **Renderer** (`public/`): `app.js` is a hash router (`#/library`, `#/run/<id>?project=…`). `lib/ui.js` holds the
   `html` tag (it escapes everything it did not build), shared pieces, and the verdict words. `lib/api.js` talks to the
   server, and `lib/editions.js` derives what an edition does from its package. There is one module and one stylesheet
@@ -86,7 +87,8 @@ $env:NOTCHED_HOME="$env:TEMP\libfix-home"; pnpm --filter @notched/desktop start
 
 ## Limitations
 
-- **Export** downloads the receipt JSON. The packaged Electron app refuses downloads, so Export may do nothing there.
+- **Export** downloads the receipt JSON. The packaged Electron app refuses downloads (except the chicken picture), so Export may
+  do nothing there.
 - **Council** still calls only OpenRouter and Jev at run time, until `packages/council/src/council.ts` switches to
   `createProvider`. Settings lists the other providers, and Council can use them after that update. Supervisor
   already uses any provider.

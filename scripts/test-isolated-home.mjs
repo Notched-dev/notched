@@ -10,3 +10,6 @@ if (!process.env.NOTCHED_HOME_FOR_TESTS) {
 process.env.NOTCHED_HOME = process.env.NOTCHED_HOME_FOR_TESTS;
 // Hook code prefers Claude Code's CLAUDE_PROJECT_DIR; tests that run inside a Claude Code session must not inherit it.
 delete process.env.CLAUDE_PROJECT_DIR;
+
+// Test repositories made once per run are copied from here (see test-repo.ts).
+process.env.NOTCHED_TEST_REPOS ??= mkdtempSync(join(tmpdir(), "notched-test-repos-"));

@@ -86,3 +86,21 @@ test("a denied request stays blocked", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the first notched.config.json: a shell command is blocked and told the way that works, the Write tool may, and changing it afterwards may not", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-check-change-"));
+  try {
+    const options = { projectRoot: dir, supervise: createLiveSupervisor(), trackWorkingTree: false };
+    const send = (tool_name: string, tool_input: object) => runHook(JSON.stringify({ session_id: "f", cwd: dir, hook_event_name: "PreToolUse", tool_name, tool_input }), options);
+    await runHook(JSON.stringify({ session_id: "f", cwd: dir, hook_event_name: "UserPromptSubmit", prompt: "yes, add them" }), options);
+    const file = join(dir, "notched.config.json"), content = JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "test", command: ["python", "test.py"], workingDirectory: "business", timeoutMs: 600000 }] });
+    const shell = await send("Bash", { command: `cat > notched.config.json <<'EOF'\n${content}\nEOF` });
+    assert.equal(shell.exitCode, HOOK_EXIT.block);
+    assert.match(shell.stderr!, /create it with your Write tool instead: that is allowed/);
+    assert.equal((await send("Write", { file_path: file, content })).exitCode, HOOK_EXIT.proceed);
+    writeFileSync(file, content);
+    assert.equal((await send("Write", { file_path: file, content: content.replace("test.py", "other.py") })).exitCode, HOOK_EXIT.block);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

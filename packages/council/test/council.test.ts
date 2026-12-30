@@ -170,12 +170,12 @@ test("Council uses config order when multiple proposal failures complete togethe
       started++;
       if (started === 3) release();
       await barrier;
-      throw new Error(personality === "Judge" ? "HTTP 502 judge" : personality === "Pragmatist" ? "HTTP 429 pragmatist" : "HTTP 503 visionary");
+      throw new Error(personality === "Judge" ? "HTTP 402 judge" : personality === "Pragmatist" ? "HTTP 429 pragmatist" : "HTTP 401 visionary");
     },
   };
   const result = await runCouncil({ prompt: "Task" }, process.cwd(), { config, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider } });
   assert.equal(result.status, "UNKNOWN");
-  assert.equal(result.reasons[0], "openrouter provider returned HTTP 502.");
+  assert.equal(result.reasons[0], "openrouter provider returned HTTP 402.");
 });
 
 test("provider errors containing secrets are redacted from Council output", async () => {
@@ -295,4 +295,87 @@ test("a judge returning nothing counts as no change only when triage leaned the 
   noTriage.answers = [requirements("A"), requirements("B"), requirements("C"), empty];
   const plain = await runCouncil({ prompt: "Add a feature." }, process.cwd(), { config, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: noTriage } });
   assert.equal(plain.status, "UNKNOWN");
+});
+
+test("every member and the judge are told that a preference is not a limit, and that a brief is the thing asked for", async () => {
+  const provider = new FakeProvider();
+  const prompts: string[] = [];
+  const complete = provider.complete.bind(provider);
+  provider.complete = (input) => {
+    prompts.push(input.messages.map((message) => message.content).join("\n"));
+    return complete(input);
+  };
+  await runCouncil({ prompt: "Do more research." }, process.cwd(), { config, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider } });
+  assert.equal(prompts.length, 4, "three proposals and the judge's merge");
+  for (const prompt of prompts) {
+    assert.match(prompt, /A preference stays a preference/);
+    assert.match(prompt, /plan writing that file, not the work it describes/);
+    assert.match(prompt, /is not something to build/);
+  }
+});
+
+test("a cut-off answer is asked again, shorter, and a second cut-off gives no plan", async () => {
+  const cutOff = (times: number) => {
+    const provider = new FakeProvider();
+    const complete = provider.complete.bind(provider);
+    const asked: string[] = [];
+    let left = times;
+    provider.complete = async (input) => {
+      asked.push(input.messages[0]!.content);
+      const result = await complete(input);
+      return left-- > 0 ? { ...result, answer: '{"requirements":[{"id":"a","descr', finishReason: "length" } : result;
+    };
+    return { provider, asked };
+  };
+  const run = (provider: FakeProvider) => runCouncil({ prompt: "Add a feature." }, process.cwd(), { config, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider } });
+  const once = cutOff(1);
+  const result = await run(once.provider);
+  assert.equal(result.status, "OK", result.reasons.join(" "));
+  assert.equal(once.asked.filter((text) => /cut off at the length limit/.test(text)).length, 1);
+  const always = cutOff(99);
+  const failed = await run(always.provider);
+  assert.equal(failed.status, "UNKNOWN");
+  assert.match(failed.reasons[0]!, /also when asked again/);
+});
+
+test("a passing server or network error is tried once more; a refusal is not", async () => {
+  const failing = (message: string, times: number) => {
+    const provider = new FakeProvider();
+    const complete = provider.complete.bind(provider);
+    let failed = 0;
+    provider.complete = async (input) => {
+      if (input.purpose === "council-member" && failed < times) { failed += 1; throw new Error(message); }
+      return complete(input);
+    };
+    return { provider, failed: () => failed };
+  };
+  const run = (provider: FakeProvider) => runCouncil({ prompt: "Add a feature." }, process.cwd(), { config, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider } });
+  for (const message of ["openrouter request failed with HTTP 503.", "Model provider request failed: fetch failed", "OpenRouter returned an invalid completion response."]) {
+    const result = await run(failing(message, 1).provider);
+    assert.equal(result.status, "OK", message + " " + result.reasons.join(" "));
+  }
+  assert.equal((await run(failing("openrouter request failed with HTTP 503.", 99).provider)).status, "UNKNOWN");
+  assert.equal((await run(failing("openrouter request failed with HTTP 402.", 1).provider)).status, "UNKNOWN");
+  assert.match((await run(failing("OpenRouter returned an invalid completion response.", 99).provider)).reasons[0]!, /could not be read/);
+});
+
+test("a plan lost to the token budget says how much it needed and which setting holds it", async () => {
+  const provider = new FakeProvider();
+  const complete = provider.complete.bind(provider);
+  provider.complete = async (input) => ({ ...(await complete(input)), usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150, costUsd: 0.001 } });
+  const tight = { ...config, budgets: { ...config.budgets, maxTotalTokens: 200 } };
+  const result = await runCouncil({ prompt: "Add a feature." }, process.cwd(), { config: tight, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider } });
+  assert.equal(result.status, "UNKNOWN");
+  assert.match(result.reasons[0]!, /It needed \d+ of 200 tokens \(budgets\.maxTotalTokens\)\./);
+});
+
+test("a plan lost to the cost or time budget names the figure and the setting", async () => {
+  const run = (budgets: Partial<typeof config.budgets>, clock?: { now: number }) => {
+    const provider = new FakeProvider();
+    const complete = provider.complete.bind(provider);
+    provider.complete = async (input) => { const result = await complete(input); if (clock) clock.now += 10_000_000; return { ...result, usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20, costUsd: 0.5 } }; };
+    return runCouncil({ prompt: "Add a feature." }, process.cwd(), { config: { ...config, budgets: { ...config.budgets, ...budgets } }, getEnvironment: async () => ({ OPENROUTER_API_KEY: "key" }), providers: { openrouter: provider }, ...(clock ? { now: () => clock.now } : {}) });
+  };
+  assert.match((await run({ maxCostUsd: 0.01 })).reasons[0]!, /It cost \$0\.\d+ of \$0\.01 \(budgets\.maxCostUsd\)\./);
+  assert.match((await run({ maxCostUsd: 10 }, { now: 0 })).reasons[0]!, /It took \d+ of \d+ ms \(budgets\.maxTimeMs\)\./);
 });

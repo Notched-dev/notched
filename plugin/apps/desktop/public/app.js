@@ -4,6 +4,7 @@
 // #/profile/core/1.0/strict, so the Electron window and the dev server behave the same.
 
 import { errorNote, html, ICONS, loading, raw, toString } from "./lib/ui.js";
+import { refreshPower } from "./lib/power.js";
 
 const NAV = [
   { id: "overview", label: "Overview" },
@@ -106,4 +107,5 @@ window.addEventListener("hashchange", () => {
   void show();
 });
 if (!location.hash) history.replaceState(null, "", `#/${DEFAULT_ROUTE}`);
+void refreshPower();
 void show();

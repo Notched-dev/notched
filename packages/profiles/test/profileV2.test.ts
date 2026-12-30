@@ -214,7 +214,7 @@ test("the library lists v1 and v2 side by side; entries stays v1 for today's run
   assert.equal(bugHunter.defaultIntensityId, "standard");
   const strict = bugHunter.intensities.find((edition) => edition.id === "strict")!;
   assert.equal(strict.editionId, "notched/bug-hunter-general-strict");
-  assert.equal(strict.editionName, "Bug Hunter · General · Strict");
+  assert.equal(strict.editionName, "Bug Hunter · General · Notch 3");
   assert.deepEqual(strict.steps.map((step) => step.role), ["triage", "council", "agent-guidance", "supervisor-rules", "checks", "evaluator", "gate"]);
   assert.equal(strict.steps.find((step) => step.id === "checks")!.settings!.required, '["test"]');
 });

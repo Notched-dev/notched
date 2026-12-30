@@ -229,6 +229,11 @@ function toEventView(record: HookEventRecord, index: number): LiveEventView {
   };
 }
 
+/** An action Notched stopped. A denied Stop is the gate holding the agent, which the attempts show. */
+function isDeniedAction(event: LiveEventView): boolean {
+  return event.decision === "denied" && event.event !== "Stop";
+}
+
 function countTestLike(events: LiveEventView[]): number {
   return events.filter((event) => event.tool === "Bash" && event.command !== undefined && TEST_LIKE.test(event.command)).length;
 }
@@ -248,12 +253,15 @@ function toRunView(run: InterceptedRun, events: LiveEventView[]): LiveRunView {
     prompt: { sha256: run.prompt.sha256, length: run.prompt.length, shortHash: `${run.prompt.sha256.slice(0, 19)}…` },
     counts: {
       toolCalls: events.filter((event) => event.tool !== undefined).length,
-      denials: events.filter((event) => event.decision === "denied").length,
+      denials: events.filter(isDeniedAction).length,
       testLikeCommands: countTestLike(events),
     },
     events,
   };
 }
+
+/** Finished runs already read by this process. A record is read again when its file's size or modified time changes. */
+const endedRuns = new Map<string, { stamp: string; run: InterceptedRun }>();
 
 export async function loadLiveRuns(startDir: string): Promise<LiveRunsSnapshot> {
   const generatedAt = new Date().toISOString();
@@ -305,7 +313,14 @@ export async function loadLiveRuns(startDir: string): Promise<LiveRunsSnapshot> 
   const runDir = join(stateReal, "runs");
   for (const entry of await safeDirectory(runDir, MAX_RUNS, skipped)) {
     if (!entry.endsWith(".json")) continue;
-    const value = await readJsonFile(join(runDir, entry), stateReal, skipped);
+    const path = join(runDir, entry);
+    const stamp = await lstat(path).then((info) => `${info.mtimeMs}:${info.size}`, () => undefined);
+    const kept = endedRuns.get(path);
+    if (kept && kept.stamp === stamp) {
+      runs.set(kept.run.runId, kept.run);
+      continue;
+    }
+    const value = await readJsonFile(path, stateReal, skipped);
     if (value === undefined) continue;
     const run = parseRun(value);
     if (!run || run.runId !== entry.slice(0, -".json".length)) {
@@ -313,6 +328,8 @@ export async function loadLiveRuns(startDir: string): Promise<LiveRunsSnapshot> 
       continue;
     }
     runs.set(run.runId, run);
+    // Stamped before the read, so a file written while it was read is read again next time.
+    if (run.status === "ended" && stamp) endedRuns.set(path, { stamp, run });
   }
 
   for (const entry of await safeDirectory(stateReal, MAX_SESSIONS * 4, skipped)) {
@@ -417,7 +434,7 @@ export async function loadLiveRuns(startDir: string): Promise<LiveRunsSnapshot> 
   const runViewsAll = [...sessionViews.flatMap((session) => session.runs), ...unlistedRuns];
   const eventCount = allEvents.length;
   const deniedEvents = runViewsAll.reduce((total, run) => total + run.counts.denials, 0)
-    + outsideEvents.filter((entry) => entry.event.decision === "denied").length;
+    + outsideEvents.filter((entry) => isDeniedAction(entry.event)).length;
   const testLikeCommands = runViewsAll.reduce((total, run) => total + run.counts.testLikeCommands, 0);
 
   return {

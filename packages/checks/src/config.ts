@@ -15,6 +15,8 @@ export interface ProjectCheck {
   workingDirectory: string;
   timeoutMs: number;
   supportsRequirements: string[];
+  /** Set by detection, never read from a config file: Notched found this check, nobody chose it. */
+  detected?: boolean;
 }
 
 export interface ProjectChecksConfig {

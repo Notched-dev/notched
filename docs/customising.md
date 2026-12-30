@@ -17,6 +17,11 @@ General.
 run from a checkout of this repository as `pnpm notched …`; the plugin covers the common ones with `/notched:status`,
 `/notched:light`, `/notched:standard`, `/notched:strict` and `/notched:open`.
 
+To switch Notched off everywhere on this computer, use the switch in Desktop, or send just `notched off` in a chat (`notched on` switches it on; in a terminal: `pnpm notched off`). While it is off nothing is planned, watched or checked, protected files are not protected, and runs are not recorded.
+
+To leave Notched out of one message, such as a quick question, start it with `skip notched:` (or use `/notched:skip`).
+It is then not planned, watched or checked, and is recorded as skipped. Protected files stay blocked.
+
 ## Choosing a Profile
 
 A Profile is the method Notched holds the agent to. Each comes in fixed editions (Light, Standard, Strict, or the

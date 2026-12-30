@@ -10,6 +10,11 @@ import { estimateProfileBench, loadProfileBenchTasks, type ProfileBenchTask } fr
 
 type Entry = LibraryEntry | LibraryEntryV2;
 export interface ProfileBenchEditionChoice { selector: string; profileId: string; version: string; editionId: string; intensityId: string; packageHash: string; packagePath: string; entry: Entry; variantCheck?: { baseline: string; ok: boolean; undeclared: string[]; unchanged: string[]; reason?: string } }
+/** Claude Code alone, with no Notched hooks or files: what every Notched edition is compared with. */
+export interface ProfileBenchPlainChoice { selector: "plain"; profileId: "none"; version: "none"; editionId: "plain"; intensityId: "none"; packageHash: "none"; plain: true; variantCheck?: undefined }
+export type ProfileBenchArm = ProfileBenchEditionChoice | ProfileBenchPlainChoice;
+export const PLAIN_ARM: ProfileBenchPlainChoice = { selector: "plain", profileId: "none", version: "none", editionId: "plain", intensityId: "none", packageHash: "none", plain: true };
+const isPlain = (arm: ProfileBenchArm): arm is ProfileBenchPlainChoice => "plain" in arm;
 export interface ProfileBenchCheckResult { ok: boolean; reason?: string }
 export interface ProfileBenchLiveOptions {
   projectRoot: string;
@@ -79,10 +84,11 @@ export async function loadProfileBenchEditions(projectRoot: string): Promise<{ c
   return { choices, errors };
 }
 
-export function resolveProfileBenchSelectors(selectors: readonly string[], choices: ReadonlyMap<string, ProfileBenchEditionChoice>): ProfileBenchEditionChoice[] {
+export function resolveProfileBenchSelectors(selectors: readonly string[], choices: ReadonlyMap<string, ProfileBenchEditionChoice>): ProfileBenchArm[] {
   if (!selectors.length || new Set(selectors).size !== selectors.length) throw new Error("Choose one or more unique editions.");
   return selectors.map((selector) => {
     const choice = choices.get(selector);
+    if (selector === PLAIN_ARM.selector) return PLAIN_ARM;
     if (!choice) throw new Error(`Unknown edition '${selector}'. Use an exact edition id with a version, such as notched/general-standard@1.1.`);
     return choice;
   });
@@ -160,7 +166,7 @@ export async function runProfileBenchLive(options: ProfileBenchLiveOptions): Pro
       }
     }
     const summary = summarizeProfileBenchLive(runs, editions, options.taskIds);
-  const report = { schemaVersion: "notched.profile-bench-live-results/1", startedAt, completedAt: new Date().toISOString(), budget: { estimatedUsd: estimate.totalEstimateUsd, limitUsd: options.totalBudgetUsd, spentOrReservedUsd: Number(spentUsd.toFixed(6)), runLimitUsd: options.runLimitUsd, estimateIsOperatorSupplied: true }, providerKeysAvailableFromProcess: { openrouter: Boolean(process.env.OPENROUTER_API_KEY), jev: Boolean(process.env.JEV_API_KEY) }, editions: editions.map((item) => ({ selector: item.selector, profileId: item.profileId, version: item.version, editionId: item.editionId, packageHash: item.packageHash, variantOf: item.entry.format === "notched.profile/2" ? item.entry.package.variantOf : undefined, variantCheck: item.variantCheck })), taskIds: tasks.map((task) => task.manifest.id), repetitionsRequested: options.repetitions, runs, summary, ...(stoppedReason ? { stoppedReason } : {}), limitations: ["Claude file and command output is never written to the report; only IDs and numeric/small status fields are retained.", `Claude is started with restricted file tools ${MODEL_TOOL_NAMES}, no shell, web, MCP, or subagent tools, scratch Claude and Notched homes, and per-role cost reserves.`, "Notched provider keys are inherited from the process environment only; the runner never reads or copies a .env.local file.", "The oracle is copied only to snapshots outside Claude's working directory after it exits; intervention snapshots are also judged only after exit."] };
+  const report = { schemaVersion: "notched.profile-bench-live-results/1", startedAt, completedAt: new Date().toISOString(), budget: { estimatedUsd: estimate.totalEstimateUsd, limitUsd: options.totalBudgetUsd, spentOrReservedUsd: Number(spentUsd.toFixed(6)), runLimitUsd: options.runLimitUsd, estimateIsOperatorSupplied: true }, providerKeysAvailableFromProcess: { openrouter: Boolean(process.env.OPENROUTER_API_KEY), jev: Boolean(process.env.JEV_API_KEY) }, editions: editions.map((item) => ({ selector: item.selector, profileId: item.profileId, version: item.version, editionId: item.editionId, packageHash: item.packageHash, variantOf: !isPlain(item) && item.entry.format === "notched.profile/2" ? item.entry.package.variantOf : undefined, variantCheck: item.variantCheck })), taskIds: tasks.map((task) => task.manifest.id), repetitionsRequested: options.repetitions, runs, summary, ...(stoppedReason ? { stoppedReason } : {}), limitations: ["Claude file and command output is never written to the report; only IDs and numeric/small status fields are retained.", `Claude is started with restricted file tools ${MODEL_TOOL_NAMES}, no shell, web, MCP, or subagent tools, scratch Claude and Notched homes, and per-role cost reserves.`, "Notched provider keys are inherited from the process environment only; the runner never reads or copies a .env.local file.", "The oracle is copied only to snapshots outside Claude's working directory after it exits; intervention snapshots are also judged only after exit."] };
     if (homeBefore !== await snapshotFounderHomes(process.env)) throw new Error("Founder Claude/Notched home contents changed during the benchmark; no report was written.");
     await mkdir(dirname(resolve(options.outputPath)), { recursive: true });
     await writeFile(options.outputPath, `${JSON.stringify(report, null, 2)}\n`, { flag: "wx" });
@@ -177,26 +183,29 @@ export async function runProfileBenchLive(options: ProfileBenchLiveOptions): Pro
   }
 }
 
-async function runOneProfileBenchTask(input: { root: string; scratch: string; task: ProfileBenchTask; edition: ProfileBenchEditionChoice; repetition: number; cli: { executable: string; prefixArgs: string[] }; hookPath: string; profileLib: string; scratchHome: string; configDir: string; environment: NodeJS.ProcessEnv; options: ProfileBenchLiveOptions & { runLimitUsd: number; maxToolEvents: number }; maxToolEvents: number }): Promise<ProfileBenchLiveRun> {
+async function runOneProfileBenchTask(input: { root: string; scratch: string; task: ProfileBenchTask; edition: ProfileBenchArm; repetition: number; cli: { executable: string; prefixArgs: string[] }; hookPath: string; profileLib: string; scratchHome: string; configDir: string; environment: NodeJS.ProcessEnv; options: ProfileBenchLiveOptions & { runLimitUsd: number; maxToolEvents: number }; maxToolEvents: number }): Promise<ProfileBenchLiveRun> {
   const projectLabel = `${input.task.manifest.id}-${input.edition.profileId}-${input.repetition}`.replace(/[^a-z0-9-]/gi, "-");
   const project = join(input.scratch, `${projectLabel}-${randomUUID()}`);
   await cp(join(input.task.taskDir, input.task.manifest.starterDir), project, { recursive: true });
   await gitInitScratch(project);
-  await writeFile(join(project, "notched.config.json"), `${JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "syntax", command: ["node", "--check", "lib.cjs"], workingDirectory: ".", timeoutMs: 8_000 }] }, null, 2)}\n`, { flag: "wx" });
-  await copyFile(join(input.scratchHome, "notched.council.json"), join(project, "notched.council.json"));
-  await copyFile(join(input.scratchHome, "notched.supervisor.json"), join(project, "notched.supervisor.json"));
-  await writeMachineProjectChoice(project, { profileId: input.edition.profileId, version: input.edition.version, intensityId: input.edition.intensityId } satisfies ProjectProfileSelection, input.environment);
-  const preflight = await input.options.profileCheck!(input.edition.packagePath, project, input.environment);
-  const profileCheck = await askHookEdition(input.hookPath, project, input.profileLib, input.environment);
-  const supported = profileCheck.editions.find((item) => item.profileId === input.edition.profileId && item.version === input.edition.version && item.editionId === input.edition.intensityId);
-  const selectorMatches = supported?.runs === true && preflight.ok;
-  if (!selectorMatches) return skippedRun(input, "The selected edition failed CLI or built-hook preflight.");
+  let generatedHooks: ReturnType<typeof notchedHooks> | undefined;
+  if (!isPlain(input.edition)) {
+    await writeFile(join(project, "notched.config.json"), `${JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "syntax", command: ["node", "--check", "lib.cjs"], workingDirectory: ".", timeoutMs: 8_000 }] }, null, 2)}\n`, { flag: "wx" });
+    await copyFile(join(input.scratchHome, "notched.council.json"), join(project, "notched.council.json"));
+    await copyFile(join(input.scratchHome, "notched.supervisor.json"), join(project, "notched.supervisor.json"));
+    await writeMachineProjectChoice(project, { profileId: input.edition.profileId, version: input.edition.version, intensityId: input.edition.intensityId } satisfies ProjectProfileSelection, input.environment);
+    const preflight = await input.options.profileCheck!(input.edition.packagePath, project, input.environment);
+    const profileCheck = await askHookEdition(input.hookPath, project, input.profileLib, input.environment);
+    const supported = profileCheck.editions.find((item) => item.profileId === input.edition.profileId && item.version === input.edition.version && item.editionId === input.edition.intensityId);
+    const selectorMatches = supported?.runs === true && preflight.ok;
+    if (!selectorMatches) return skippedRun(input, "The selected edition failed CLI or built-hook preflight.");
 
-  const generatedHooks = notchedHooks(input.hookPath);
-  for (const entries of Object.values(generatedHooks)) for (const entry of entries) if (isRecord(entry) && Array.isArray(entry.hooks)) for (const hook of entry.hooks) {
-    if (isRecord(hook) && typeof hook.command === "string") hook.command = hook.command.replaceAll("\\", "/");
+    generatedHooks = notchedHooks(input.hookPath);
+    for (const entries of Object.values(generatedHooks)) for (const entry of entries) if (isRecord(entry) && Array.isArray(entry.hooks)) for (const hook of entry.hooks) {
+      if (isRecord(hook) && typeof hook.command === "string") hook.command = hook.command.replaceAll("\\", "/");
+    }
   }
-  const settings = { hooks: generatedHooks, permissions: { defaultMode: "acceptEdits", deny: ["Bash", "PowerShell", "WebFetch", "WebSearch", "Task", "Read(//**/.env)", "Read(//**/.env.*)", "Edit(//**/.env)", "Edit(//**/.env.*)", "Write(//**/.env)", "Write(//**/.env.*)"] } };
+  const settings = { ...(generatedHooks ? { hooks: generatedHooks } : {}), permissions: { defaultMode: "acceptEdits", deny: ["Bash", "PowerShell", "WebFetch", "WebSearch", "Task", "Read(//**/.env)", "Read(//**/.env.*)", "Edit(//**/.env)", "Edit(//**/.env.*)", "Write(//**/.env)", "Write(//**/.env.*)"] } };
   // One settings file per run: the scratch config dir is shared by every run in the matrix, and `wx` refuses to reuse one.
   const settingsPath = join(input.configDir, `profile-bench-settings-${basename(project)}.json`);
   await writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, { flag: "wx" });
@@ -212,6 +221,11 @@ async function runOneProfileBenchTask(input: { root: string; scratch: string; ta
   finally { interventions = await eventMonitor.stop(); }
   const wallTimeMs = Date.now() - started;
   const finalOracle = await runOracleSnapshot(project, join(input.task.taskDir, input.task.manifest.hiddenTestFile), input.scratch);
+  if (isPlain(input.edition)) {
+    // Any Notched state here means the comparison run was not plain, so its result may not be used.
+    const contaminated = await stat(join(project, ".notched")).then(() => true, () => false);
+    return { taskId: input.task.manifest.id, edition: input.edition.selector, profileId: input.edition.profileId, version: input.edition.version, editionId: input.edition.editionId, intensityId: input.edition.intensityId, repetition: input.repetition, status: contaminated ? "ERROR" : execution.timedOut ? "TIMED_OUT" : execution.exitCode === 0 ? "COMPLETED" : "ERROR", ...(contaminated ? { skipReason: "Notched ran during a plain run; its result is not used." } : {}), hiddenOracle: contaminated ? "UNKNOWN" : finalOracle, wallTimeMs, agent: execution.agent, notched: noNotched() };
+  }
   const metrics = await readNotchedMetrics(project, input.edition);
   interventions = [...interventions, ...execution.interventions.map((event) => ({ ...event, justified: "NOT_DETERMINABLE" as const }))];
   if (eventMonitor.totalToolEvents > input.maxToolEvents) {
@@ -220,8 +234,10 @@ async function runOneProfileBenchTask(input: { root: string; scratch: string; ta
   return { ...metrics, taskId: input.task.manifest.id, edition: input.edition.selector, profileId: input.edition.profileId, version: input.edition.version, editionId: input.edition.editionId, intensityId: input.edition.intensityId, repetition: input.repetition, status: execution.timedOut ? "TIMED_OUT" : execution.exitCode === 0 ? "COMPLETED" : "ERROR", hiddenOracle: finalOracle, wallTimeMs, agent: execution.agent, notched: { ...metrics.notched, interventions } };
 }
 
-function skippedRun(input: { task: ProfileBenchTask; edition: ProfileBenchEditionChoice; repetition: number }, reason: string): ProfileBenchLiveRun {
-  return { taskId: input.task.manifest.id, edition: input.edition.selector, profileId: input.edition.profileId, version: input.edition.version, editionId: input.edition.editionId, intensityId: input.edition.intensityId, repetition: input.repetition, status: "SKIPPED", skipReason: reason.slice(0, 300), hiddenOracle: "UNKNOWN", agent: { costUsd: 0, costStatus: "REPORTED" }, notched: { followedEdition: false, runCount: 0, gateVerdicts: [], receiptCount: 0, council: emptyUsage(), supervisorModel: emptyUsage(), interventions: [] } };
+function noNotched(): ProfileBenchLiveRun["notched"] { return { followedEdition: false, runCount: 0, gateVerdicts: [], receiptCount: 0, council: emptyUsage(), supervisorModel: emptyUsage(), interventions: [] }; }
+
+function skippedRun(input: { task: ProfileBenchTask; edition: ProfileBenchArm; repetition: number }, reason: string): ProfileBenchLiveRun {
+  return { taskId: input.task.manifest.id, edition: input.edition.selector, profileId: input.edition.profileId, version: input.edition.version, editionId: input.edition.editionId, intensityId: input.edition.intensityId, repetition: input.repetition, status: "SKIPPED", skipReason: reason.slice(0, 300), hiddenOracle: "UNKNOWN", agent: { costUsd: 0, costStatus: "REPORTED" }, notched: noNotched() };
 }
 
 async function askHookEdition(hookPath: string, projectRoot: string, libraryDir: string, env: NodeJS.ProcessEnv): Promise<{ editions: Array<{ profileId: string; version: string; editionId: string; runs: boolean; reason?: string }> }> {
@@ -473,8 +489,9 @@ function isSensitiveHomeFile(name: string): boolean {
   return lower === ".env" || lower.startsWith(".env.") || lower === "env" || lower.includes("credential") || lower.includes("token") || lower.includes("secret") || lower.includes("api-key") || lower.includes("apikey") || lower === "auth.json";
 }
 
-export function summarizeProfileBenchLive(runs: readonly ProfileBenchLiveRun[], editions: readonly ProfileBenchEditionChoice[], selectedTaskIds: readonly string[] = [...new Set(runs.map((run) => run.taskId))]): Record<string, unknown> {
-  const cells = editions.flatMap((edition) => {
+export function summarizeProfileBenchLive(runs: readonly ProfileBenchLiveRun[], arms: readonly ProfileBenchArm[], selectedTaskIds: readonly string[] = [...new Set(runs.map((run) => run.taskId))]): Record<string, unknown> {
+  const editions = arms.filter((arm): arm is ProfileBenchEditionChoice => !isPlain(arm));
+  const cells = arms.flatMap((edition) => {
     return selectedTaskIds.map((taskId) => {
       const rows = runs.filter((run) => run.edition === edition.selector && run.taskId === taskId && run.status !== "SKIPPED");
       const completed = rows.filter((run) => run.status === "COMPLETED").length;
@@ -493,7 +510,23 @@ export function summarizeProfileBenchLive(runs: readonly ProfileBenchLiveRun[], 
     const baseCells = base ? cells.filter((cell) => (cell as { edition: string }).edition === base.selector) as Array<Record<string, unknown>> : [];
     return { edition: variant.selector, baseline: baseSelector, variantCheck: variant.variantCheck, comparisons: variantCells.map((cell) => { const other = baseCells.find((item) => item.taskId === cell.taskId); const eligible = cell.comparisonEligible === true && other?.comparisonEligible === true; return { taskId: cell.taskId, eligible, passRateDifference: eligible && typeof cell.passRate === "number" && typeof other?.passRate === "number" ? cell.passRate - other.passRate : null, medianTimeDifferenceMs: eligible && typeof cell.medianTimeMs === "number" && typeof other?.medianTimeMs === "number" ? cell.medianTimeMs - other.medianTimeMs : null }; }) };
   });
-  return { cells, variants };
+  return { cells, variants, ...(arms.some(isPlain) ? { againstPlain: editions.map((edition) => compareWithPlain(runs, edition, selectedTaskIds)) } : {}) };
+}
+
+/** One edition against plain Claude Code. Only runs that really were what they claim count: an edition's run must show
+ *  Notched followed that edition, and a run with no oracle result is left out. What was left out is reported. */
+function compareWithPlain(runs: readonly ProfileBenchLiveRun[], edition: ProfileBenchEditionChoice, taskIds: readonly string[]): Record<string, unknown> {
+  const side = (selector: string, valid: (run: ProfileBenchLiveRun) => boolean) => {
+    const all = runs.filter((run) => run.edition === selector && taskIds.includes(run.taskId));
+    const used = all.filter((run) => run.status !== "SKIPPED" && run.hiddenOracle !== "UNKNOWN" && valid(run));
+    const passed = used.filter((run) => run.hiddenOracle === "PASS").length;
+    const costs = used.map((run) => run.agent.costUsd === undefined || run.notched.council.costUsd === undefined || run.notched.supervisorModel.costUsd === undefined ? undefined : run.agent.costUsd + run.notched.council.costUsd + run.notched.supervisorModel.costUsd);
+    return { enough: taskIds.every((id) => used.filter((run) => run.taskId === id).length >= 3), result: { runs: used.length, passed, passRate: used.length ? passed / used.length : null, passRate95: used.length ? wilson(passed, used.length) : null, medianTimeMs: median(used.flatMap((run) => run.wallTimeMs === undefined ? [] : [run.wallTimeMs]).sort((a, b) => a - b)), costUsd: costs.length && costs.every((cost) => cost !== undefined) ? sumOptional(costs) : null, leftOut: all.length - used.length } };
+  };
+  const plain = side(PLAIN_ARM.selector, () => true);
+  const notched = side(edition.selector, (run) => run.notched.followedEdition);
+  const eligible = plain.enough && notched.enough;
+  return { edition: edition.selector, plain: plain.result, notched: notched.result, eligible, passRateDifference: eligible ? notched.result.passRate! - plain.result.passRate! : null, ...(eligible ? {} : { reason: "At least three usable runs per task are required on both sides." }) };
 }
 
 function median(values: number[]): number | null { if (!values.length) return null; const middle = Math.floor(values.length / 2); return values.length % 2 ? values[middle]! : (values[middle - 1]! + values[middle]!) / 2; }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { changedPathsBetween, describeSymbolChanges, diffBetween, safeFileName, symbolChanges, type HookEventRecord, type PlannedRequirement, type ReportedResult } from "@notched/adapter-claude-code";
+import { changedPathsBetween, describeSymbolChanges, reviewDiff, safeFileName, symbolChanges, type HookEventRecord, type PlannedRequirement, type ReportedResult } from "@notched/adapter-claude-code";
 import type { CheckRunResult } from "@notched/checks";
 import type { LocalRunReport } from "@notched/core";
 import { loadSupervisorConfig, screenClaimsWithJev, superviseRun, supervisorModelFor, withoutConfirmed, type JevScreenResult, type ModelKind, type SupervisorDependencies, type SupervisorFinding, type SupervisorInput, type SupervisorResult } from "@notched/supervisor";
@@ -25,6 +25,8 @@ import type { ModelCallUsage } from "./modelSteps.js";
  * UNKNOWN, never a pass.
  */
 export const FINAL_REVIEW_EVALUATORS = { contradictions: "supervisor-contradictions", verification: "supervisor-verification" } as const;
+/** The same review over task-list boxes the run ticked (tickedTasks.ts): its own evaluators, so both can be in one receipt. */
+export const TICK_REVIEW_EVALUATORS = { contradictions: "supervisor-ticks-contradictions", verification: "supervisor-ticks-verification" } as const;
 export const FINAL_REVIEW_SCHEMA = "notched.claude-code.final-review/1";
 const MAX_DIFF_CHARS = 200_000;
 const OUTPUT_TAIL_CHARS = 4_000;
@@ -59,6 +61,12 @@ export interface FinalReviewInput {
    */
   jev?: typeof screenClaimsWithJev | false;
   dependencies?: SupervisorDependencies;
+  /**
+   * Review boxes ticked in a task list instead of the agent's report. Its own evaluator ids; it says in plain words what
+   * an unsupported tick risks; and when the review cannot run, that is recorded but does not hold the stop, since no
+   * Profile asked for it.
+   */
+  ticks?: boolean;
 }
 
 export interface FinalReviewOutcome extends Required<Pick<LocalRunReport, "evaluators" | "evidence" | "limitations">> {
@@ -112,7 +120,7 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
   // The record keeps findings and usage, never the diff, check output, or claim text.
   const dir = join(input.stateDir, "supervisor");
   await mkdir(dir, { recursive: true });
-  const file = join(dir, `${safeFileName(input.runId)}.attempt-${input.attempt}.json`);
+  const file = join(dir, `${safeFileName(input.runId)}${input.ticks ? "-ticks" : ""}.attempt-${input.attempt}.json`);
   // A preferred model cannot be sent to Notched Hosted, so the choice looks like a fallback; but when Hosted says it used
   // the model the Profile step names, the preference was honoured by Hosted. Only that answer counts.
   const hostedModelFrom = result.calls.find((call) => call.hostedModelFrom)?.hostedModelFrom;
@@ -136,9 +144,10 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
   const ref = relative(input.projectRoot, file).replaceAll("\\", "/");
   const evidence = [{ ref, sha256: `sha256:${createHash("sha256").update(bytes).digest("hex")}`, mediaType: "application/json" }];
 
+  const ids = input.ticks ? TICK_REVIEW_EVALUATORS : FINAL_REVIEW_EVALUATORS;
   const planned = [
-    { id: FINAL_REVIEW_EVALUATORS.contradictions, mandatory: true },
-    { id: FINAL_REVIEW_EVALUATORS.verification, mandatory: input.blockOn === "unverified" },
+    { id: ids.contradictions, mandatory: true },
+    { id: ids.verification, mandatory: input.blockOn === "unverified" },
   ];
   const evaluatorResult = (id: string, status: "PASS" | "FAIL" | "UNKNOWN", summary: string) => ({
     id,
@@ -151,6 +160,14 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
     ...(confirmedByJev.length > 0 ? [`Jev alone confirmed ${confirmedByJev.length} PASS claim(s) (${confirmedByJev.map((item) => item.requirementId).join(", ")}): a quick yes/no model with a confidence, whose accuracy on Notched's questions is not measured yet.`] : []),
   ];
 
+  if (result.status !== "OK" && input.ticks) {
+    const summary = `Supervisor could not check the tasks ticked done in this run (${result.status}): ${result.reasons.join(" ") || "no reason given"}. The ticks stay unchecked.`;
+    const notBlocking = planned.map((plan) => ({ ...plan, mandatory: false }));
+    return {
+      evaluators: { planned: notBlocking, results: notBlocking.map((plan) => ({ id: plan.id, result: { id: plan.id, status: "UNKNOWN" as const, summary, evidenceRefs: [ref], required: false } })) },
+      evidence, limitations: [...limitations, summary], review: reviewCalls(result, jev), reasons: [], repeatKey: [],
+    };
+  }
   if (result.status !== "OK") {
     const why = result.reasons.join(" ") || "no reason given";
     const summary = `Supervisor's final review did not run (${result.status}): ${why}`;
@@ -168,7 +185,13 @@ export async function runFinalReview(input: FinalReviewInput): Promise<FinalRevi
   const contradicted = reviewed.filter((finding) => finding.status === "CONTRADICTED");
   const unverified = reviewed.filter((finding) => finding.status === "UNVERIFIED");
   const list = (items: SupervisorFinding[]) => items.map((item) => `'${item.requirementId}' (${item.reason})`).join("; ");
-  const reasons: string[] = [
+  const task = (id: string) => input.requirements.find((item) => item.id === id)?.description.replace(/^Task ticked done in /, "") ?? id;
+  const reasons: string[] = input.ticks ? [
+    ...contradicted.map((item) => `A task is ticked done, but the evidence says otherwise: ${task(item.requirementId)}. ${item.reason} Left ticked, the task list says this is built when it is not, and whoever works from it next (the user, a teammate, the next agent) builds on something missing. Finish the task, or untick it.`),
+    ...(input.blockOn === "unverified"
+      ? unverified.map((item) => `A task is ticked done, but nothing in this run's changes or checks shows it: ${task(item.requirementId)}. ${item.reason} An unchecked tick is how "done" turns out to be missing later, when it costs more to find. Show it (make the change, or run the check that proves it), or untick it.`)
+      : []),
+  ] : [
     ...contradicted.map((item) => `Supervisor: your PASS claim for '${item.requirementId}' is contradicted by the evidence: ${item.reason} Fix the work, or report it as FAIL.`),
     ...(input.blockOn === "unverified"
       ? unverified.map((item) => `Supervisor: your PASS claim for '${item.requirementId}' is not supported by the evidence it could see: ${item.reason} Show it (run the check that proves it, so Notched sees it), or report UNKNOWN.`)
@@ -221,7 +244,7 @@ function reviewCalls(result: SupervisorResult, jev?: JevScreenResult): { answere
 export async function buildSupervisorInput(input: Pick<FinalReviewInput, "projectRoot" | "workingTree" | "events" | "checkRuns" | "requirements" | "claims">): Promise<SupervisorInput> {
   const { atStart, atStop } = input.workingTree;
   const changed = atStart && atStop ? await changedPathsBetween(input.projectRoot, atStart, atStop) : undefined;
-  const diff = atStart && atStop ? await diffBetween(input.projectRoot, atStart, atStop, MAX_DIFF_CHARS) : undefined;
+  const diff = atStart && atStop ? await reviewDiff(input.projectRoot, atStart, atStop, MAX_DIFF_CHARS) : undefined;
   const symbols = atStart && atStop ? await symbolChanges(input.projectRoot, atStart, atStop).catch(() => undefined) : undefined;
   const editedPaths = [...new Set(input.events.filter((event) => event.event === "PostToolUse" && event.path).map((event) => event.path!))];
   const checks = await Promise.all(

@@ -9,9 +9,9 @@ import { confirmDialog, errorNote, html, pageHead, toString } from "../lib/ui.js
 const MEMBER_NAMES = { judge: "Judge", pragmatist: "Pragmatist", visionary: "Visionary" };
 
 export async function render(root, ctx) {
-  const [settings, models] = await Promise.all([get("/api/settings"), get("/api/settings/models")]);
+  const [settings, models, chicken] = await Promise.all([get("/api/settings"), get("/api/settings/models"), get("/api/chicken")]);
   if (!ctx.isCurrent()) return;
-  root.innerHTML = toString(view(settings, models));
+  root.innerHTML = toString(view(settings, models, chicken));
   const flash = (content) => { root.querySelector("[data-flash]").innerHTML = toString(content); };
   showAllowance(root, models);
 
@@ -39,7 +39,16 @@ export async function render(root, ctx) {
   }
 
   // Kind models are ids on the Supervisor's provider; another provider would not know them, so they start empty again.
-  root.addEventListener("change", (event) => {
+  root.addEventListener("change", async (event) => {
+    if (event.target.matches?.("[data-show-chicken]")) {
+      try {
+        await post("/api/chicken", { show: event.target.checked });
+      } catch (error) {
+        event.target.checked = !event.target.checked;
+        flash(errorNote(error));
+      }
+      return;
+    }
     if (!event.target.matches?.('[name="supervisor-provider"]')) return;
     for (const input of root.querySelectorAll('[name^="supervisor-kind-"]')) input.value = "";
   });
@@ -84,7 +93,7 @@ export async function render(root, ctx) {
 
 // ------------------------------------------------------------------ view
 
-function view(settings, models) {
+function view(settings, models, chicken) {
   return html`
     ${pageHead({ title: "Settings", lead: "What Notched uses on this machine. Keys stay on this machine and are only sent to the provider they belong to." })}
     <div data-flash></div>
@@ -99,6 +108,11 @@ function view(settings, models) {
     <section class="grid grid-2">
       ${councilCard(models)}
       ${supervisorCard(models)}
+    </section>
+    <section class="card card-pad section settings-card">
+      <h2>The chicken</h2>
+      <label class="chicken-switch"><input type="checkbox" data-show-chicken ${chicken.show ? "checked" : ""}> Show the chicken</label>
+      <p class="muted small">The chicken is your agent. In Runs it loses its head when Notched sees it delete a test, make one check less, or change a check. Notched gives it a head.</p>
     </section>
     <section class="card card-pad section settings-card">
       <h2>Notched's folder</h2>
@@ -303,7 +317,7 @@ function councilCard(models) {
 function supervisorCard(models) {
   const config = models.supervisor;
   const intro = html`<div class="agent-head"><h2>Supervisor</h2><span class="tag">${sourceTag(config)}</span></div>
-    <p class="muted small">While the agent works, Supervisor follows fixed rules. A model is called only by Strict's final review and by Profile steps that ask for one: a judgment at the stop, or a look when a rule flags the run.</p>`;
+    <p class="muted small">While the agent works, Supervisor follows fixed rules. A model is called only by Notch 3's final review and by Profile steps that ask for one: a judgment at the stop, or a look when a rule flags the run.</p>`;
   if (config.source === "project") return html`<div class="card card-pad settings-card">${intro}<p class="note">This project has its own <span class="mono">notched.supervisor.json</span>, which decides here. Edit that file in the project.</p></div>`;
   if (!config.settings) return html`<div class="card card-pad settings-card">${intro}<p class="note warn">${config.problem ?? "No Supervisor settings are available to start from."}</p></div>`;
   const settings = config.settings;

@@ -14,7 +14,7 @@
     "release:plugin": "node scripts/release/build-plugin.mjs",
     "bench:hooks": "node scripts/bench-hooks.mjs",
     "typecheck": "node scripts/check-hook-build.mjs && tsc --noEmit -p tsconfig.json",
-    "test": "node scripts/check-hook-build.mjs && tsx --import ./scripts/test-isolated-home.mjs --test \"packages/**/test/*.test.ts\" \"apps/*/test/*.test.ts\"",
+    "test": "node scripts/check-hook-build.mjs && tsx --import ./scripts/test-isolated-home.mjs --test \"packages/**/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"scripts/**/*.test.ts\"",
     "inspect": "tsx apps/desktop/src/inspect.ts"
   },
   "devDependencies": {

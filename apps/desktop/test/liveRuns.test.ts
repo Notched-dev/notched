@@ -32,3 +32,27 @@ test("a nudge held until after the action reaches Desktop as a held record and a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Desktop counts stopped actions, not the gate holding the agent, as denied", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-live-stop-"));
+  mkdirSync(join(dir, ".git"));
+  try {
+    const options: HookOptions = {
+      projectRoot: dir,
+      trackWorkingTree: false,
+      protectedPaths: [".env"],
+      stopGate: async () => ({ verdict: "FAIL", reasons: ["not yet"] }),
+    };
+    const send = (body: object) => runHook(JSON.stringify({ session_id: "s", cwd: dir, ...body }), options);
+    await send({ hook_event_name: "UserPromptSubmit", prompt: "do it" });
+    await send({ hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(dir, ".env"), content: "x" } });
+    await send({ hook_event_name: "Stop", stop_hook_active: false });
+    const snapshot = await loadLiveRuns(dir);
+    const run = snapshot.sessions[0]!.runs[0]!;
+    assert.deepEqual(run.events.filter((event) => event.decision === "denied").map((event) => event.event), ["PreToolUse", "Stop"]);
+    assert.equal(run.counts.denials, 1);
+    assert.equal(snapshot.totals.deniedEvents, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

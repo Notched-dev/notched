@@ -20,6 +20,11 @@ export interface HookInput {
   toolUseId?: string;
   /** Stop/SubagentStop: true when Claude is already continuing because a Stop hook blocked it. */
   stopHookActive?: boolean;
+  /**
+   * Stop: what the agent started in the background and is still running, one short line each. Newer Claude Code versions
+   * only; absent means unknown. Kept in memory only; never written to logs.
+   */
+  stillRunning?: string[];
   /** UserPromptSubmit: the submitted prompt text. Kept in memory only; never written to logs. */
   prompt?: string;
   /**
@@ -67,7 +72,17 @@ export function parseHookInput(raw: string): HookInputParse {
   if ((event === "Stop" || event === "SubagentStop") && typeof value.stop_hook_active === "boolean") {
     input.stopHookActive = value.stop_hook_active;
   }
+  if (event === "Stop" && Array.isArray(value.background_tasks)) {
+    const running = value.background_tasks.filter((task): task is Record<string, unknown> => isRecord(task) && task.status === "running").map(taskLine);
+    if (running.length > 0) input.stillRunning = running;
+  }
   return { ok: true, input };
+}
+
+function taskLine(task: Record<string, unknown>): string {
+  const text = [task.description, task.type].find((value): value is string => typeof value === "string" && value.trim().length > 0) ?? "a background task";
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 80 ? `${line.slice(0, 77)}...` : line;
 }
 
 /** File-oriented Claude Code tools and the tool_input field that names their target path. */

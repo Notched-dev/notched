@@ -99,7 +99,7 @@ test("Standard: Council's to-dos guide, Supervisor watches, passing checks finis
   withProfile("standard", 0, async (h) => {
     const started = await runHook(prompt(h.dir), h.options);
     const runId = started.record!.runId!;
-    assert.match(started.stdout!, /follows Notched Core · General · Standard \(notched\/core-general-standard, version 1\.0/);
+    assert.match(started.stdout!, /follows Notched Core · General · Notch 2 \(notched\/core-general-standard, version 1\.0/);
     assert.match(started.stdout!, /To-dos for this run \(guidance/);
     assert.doesNotMatch(started.stdout!, /UNKNOWN is not success/);
     assert.equal(h.planned, 1);

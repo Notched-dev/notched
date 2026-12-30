@@ -3,7 +3,7 @@ export type { ProjectCheck, ProjectChecksConfig, ConfigValidation } from "./conf
 export { runProjectChecks } from "./runner.js";
 export type { CheckReuse } from "./runner.js";
 export type { CheckRunResult, CheckStatus, RunChecksOptions } from "./runner.js";
-export { detectProjectChecks, resolveProjectChecks } from "./detect.js";
+export { describeNotFound, detectProjectChecks, findLooseTests, folderHasCode, onlyDocuments, resolveProjectChecks, setupProblem } from "./detect.js";
 export type { ProjectChecksResolution } from "./detect.js";
 export { checkRole, matchRequiredChecks, roleOfRequired } from "./requiredChecks.js";
 export type { CheckRole, RequiredCheckMatch } from "./requiredChecks.js";

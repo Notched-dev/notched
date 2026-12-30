@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { protectedBashWrite } from "../src/bashWrites.js";
 
@@ -64,4 +67,49 @@ test("a quoted >, |, ; or & is text, not a redirect or a separator", () => {
   assert.ok(protectedBashWrite(`grep '[^>]*>' notes.txt > ~/.notched/out.txt`, OWN));
   assert.ok(protectedBashWrite(`echo x > '~/.notched/x.json'`, OWN));
   assert.ok(protectedBashWrite(`cp a.json "~/.notched/notched.profile.json"`, OWN));
+});
+
+test("a new notched.config.json in a throwaway folder is allowed; every way back to a project's own is not", () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "notched-elsewhere-"))).replaceAll("\\", "/");
+  const root = `${base}/project`;
+  const other = `${base}/other`;
+  const used = `${base}/used`;
+  try {
+    for (const dir of [root, other, `${used}/.notched`, `${base}/has`]) mkdirSync(dir, { recursive: true });
+    writeFileSync(`${base}/has/notched.config.json`, "{}");
+    symlinkSync(root, `${base}/link`, "junction");
+    const allowed = [
+      `echo '{}' > ${other}/notched.config.json`,
+      `echo '{}' > "${other}/notched.config.json"`,
+      `cat > ${other}/new/deep/notched.config.json <<'EOF'\n{}\nEOF`,
+      `cp notched.config.json ${other}/notched.config.json`,
+    ];
+    for (const command of allowed) {
+      assert.equal(protectedBashWrite(command, OWN, root), undefined, command);
+      assert.ok(protectedBashWrite(command, OWN), `without a known project: ${command}`);
+    }
+    for (const command of [
+      "echo '{}' > notched.config.json",
+      `cd ${other} && echo '{}' > notched.config.json`,
+      `echo '{}' > ${root}/notched.config.json`,
+      `echo '{}' > ${root.toUpperCase()}/notched.config.json`,
+      `echo '{}' > ${root}/packages/a/notched.config.json`,
+      `echo '{}' > ${base}/notched.config.json`, // above the project
+      `echo '{}' > ${other}/../project/notched.config.json`,
+      `echo '{}' > ${base}/project./notched.config.json`,
+      `echo '{}' > ${base}/link/notched.config.json`, // a link into the project
+      `echo '{}' > ${used}/notched.config.json`, // another project that uses Notched
+      `echo '{}' > ${base}/has/notched.config.json`, // an existing checks file
+      "echo '{}' > $DIR/notched.config.json",
+      "echo '{}' > ~/x/notched.config.json",
+      `echo '{}' > ${base}/*/notched.config.json`,
+      `echo '{}' > ${other}/notched.config.json && mv ${other}/notched.config.json .`,
+      `ln -s ${root} ${other}/l && echo '{}' > ${other}/l/notched.config.json`,
+      `echo '{}' | tee ${other}/notched.config.json notched.config.json`,
+      `echo '{}' > ${other}/notched.config.json; rm -rf .notched`,
+      `echo '{}' > ${other}/.claude/settings.json`,
+    ]) assert.ok(protectedBashWrite(command, OWN, root), command);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });

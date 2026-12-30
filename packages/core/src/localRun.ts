@@ -71,7 +71,7 @@ export interface FinalizeLocalRunOptions {
 const NOT_CHECKED_SUMMARY: Record<NotCheckedReason, string> = {
   "no-change": "Not checked: nothing changed during this run.",
   "no-checks": "Not checked: there were no checks to run.",
-  "no-gate-step": "Not checked: this edition does not check the work before the agent finishes.",
+  "no-gate-step": "Not checked: this run had no final check.",
   "session-ended": "Not checked: the session ended before the agent finished.",
   "superseded": "Not checked: a new prompt arrived before this run finished.",
 };

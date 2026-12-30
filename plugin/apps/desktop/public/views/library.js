@@ -192,7 +192,7 @@ function toolbar(state) {
       <div class="lib-filters">
         ${select("use", "Any use", options(entries.flatMap((entry) => entry.useCases ?? [])))}
         ${select("sector", "Any kind of project", options(entries.map((entry) => entry.sector)))}
-        ${select("strict", "Any strictness", STRICTNESS)}
+        ${select("strict", "Anything it does", STRICTNESS)}
         ${select("needs", "Any needs", NEEDS)}
         ${select("publisher", "Any publisher", options(entries.map((entry) => entry.publisherId ?? ""), publisherName))}
         ${select("source", "Any source", [{ id: "built-in", label: "Built in" }, { id: "installed", label: "Installed" }, { id: "store", label: "Store (coming later)", disabled: true }])}
@@ -244,7 +244,7 @@ function card(state, entry) {
         ${(entry.executionModes ?? ["local"]).includes("local") ? "" : html`<span class="tag">Not on this machine yet</span>`}
         ${sourceTag(profileSource(library, entry))}
       </div>
-      <div class="lib-levels" aria-label="Strictness">
+      <div class="lib-levels" aria-label="Notches">
         ${levels.map((intensity) => {
           const check = claudeCodeCheck(library, entry, intensity);
           const blocked = check && !check.runs;
@@ -359,7 +359,7 @@ async function installFromFile(root, ctx, file) {
     const { token, preview } = await post("/api/library/install/preview", { package: value });
     const ok = await confirmDialog({
       title: `Add ${preview.name} ${preview.version}?`,
-      lead: `Strictness levels: ${preview.editions.join(", ")}. It is saved on this machine only, and can be removed again.`,
+      lead: `Notches: ${preview.editions.join(", ")}. It is saved on this machine only, and can be removed again.`,
       changes: [`Saved as ${preview.target}`, ...preview.warnings],
       confirmLabel: "Add to library",
     });

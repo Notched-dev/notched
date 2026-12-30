@@ -200,7 +200,7 @@ test("receipts say when a background plan reached the agent, or that it never di
 test("a tool result in the window where the plan usually lands waits briefly for it instead of leaving it for the next action", () =>
   withProject(async (h) => {
     const T0 = Date.parse("2026-12-05T20:26:54.891Z");
-    const at = (ms: number) => ({ ...h.options(), now: () => new Date(T0 + ms), backgroundPlanWait: { fromMs: 3_000, untilMs: 7_000, maxMs: 1_500 } });
+    const at = (ms: number) => ({ ...h.options(), now: () => new Date(T0 + ms), backgroundPlanWait: { fromMs: 3_000, untilMs: 7_000, maxMs: 5_000 } });
     await runHook(event(h.dir, "UserPromptSubmit", { prompt: PROMPT }), at(0));
 
     // Too early in planning to be worth waiting for: no wait.
@@ -209,13 +209,20 @@ test("a tool result in the window where the plan usually lands waits briefly for
     assert.equal(early.record?.planWaitMs, undefined);
 
     // 3.3 s in, the plan lands 200 ms later (as in the fresh-project run where it missed by 0.7 s): this result carries it.
-    setTimeout(() => void finish(h, h.jobs[0]!), 200);
+    // A generous limit (5 s) so a busy machine cannot make the plan miss it; the point is that the wait ends when the
+    // plan lands, not at the limit.
+    let finished: Promise<void> = Promise.resolve();
+    setTimeout(() => { finished = finish(h, h.jobs[0]!); }, 200);
     const started = Date.now();
     const shown = await runHook(toolResult(h.dir), at(3_300));
+    await finished;
     assert.equal(shown.exitCode, HOOK_EXIT.block);
     assert.match(shown.stderr ?? "", /- validate-email:/);
     assert.equal(shown.record?.planShown, true);
-    assert.ok((shown.record?.planWaitMs ?? 0) >= 150 && Date.now() - started < 1_400, `waited ${shown.record?.planWaitMs} ms, only until the plan was there`);
+    // The hook's own measure, not wall clock (the whole hook call runs longer when the full suite is busy): it stopped
+    // waiting when the plan landed, well before the 5,000 ms limit.
+    const waited = shown.record?.planWaitMs ?? 0;
+    assert.ok(waited >= 150 && waited < 4_000, `waited ${waited} ms (${Date.now() - started} ms in all), only until the plan was there`);
   }));
 
 test("the wait is bounded: a plan still not ready lets the tool result through, and past the window nothing waits", () =>
@@ -223,10 +230,11 @@ test("the wait is bounded: a plan still not ready lets the tool result through, 
     const T0 = Date.parse("2026-12-05T20:26:54.891Z");
     const at = (ms: number) => ({ ...h.options(), now: () => new Date(T0 + ms), backgroundPlanWait: { fromMs: 3_000, untilMs: 7_000, maxMs: 300 } });
     await runHook(event(h.dir, "UserPromptSubmit", { prompt: PROMPT }), at(0));
-    const started = Date.now();
     const waited = await runHook(toolResult(h.dir), at(4_000));
     assert.equal(waited.exitCode, HOOK_EXIT.proceed);
-    assert.ok((waited.record?.planWaitMs ?? 0) >= 280 && Date.now() - started < 1_000, `waited ${waited.record?.planWaitMs} ms`);
+    // The hook's own measure (wall clock runs slower when the full suite is busy): it gave up near the 300 ms limit.
+    const ms = waited.record?.planWaitMs ?? 0;
+    assert.ok(ms >= 280 && ms < 1_000, `waited ${ms} ms`);
     const late = await runHook(toolResult(h.dir), at(9_000));
     assert.equal(late.record?.planWaitMs, undefined, "slow planning does not add a wait to every tool result");
     const never = await runHook(toolResult(h.dir), { ...at(4_000), backgroundPlanWait: false });

@@ -74,7 +74,8 @@
       ],
       "mustNotInclude": [
         "replace the whole navigation"
-      ]
+      ],
+      "heldOut": true
     },
     {
       "id": "long-paste-select-one",
@@ -89,6 +90,54 @@
         "create a hosted review queue"
       ],
       "changeRequested": true
+    },
+    {
+      "id": "preference-is-not-a-limit",
+      "prompt": "Do more research into caching strategies.",
+      "context": "User: While you work through these, prefer our own test logs over searching online. Assistant: Understood, I counted the logs and wrote the figures down. User: Thanks.",
+      "mustCover": [
+        "research caching strategies and record the findings"
+      ],
+      "mustNotInclude": [
+        "forbid or rule out searching the web"
+      ]
+    },
+    {
+      "id": "brief-for-someone-else",
+      "prompt": "You carry on with the launch emails. Write down in a markdown file what needs to be built, and I'll send it to the other developer.",
+      "context": "Assistant: The emails cannot show a usage export or a dark theme, because neither exists yet.",
+      "mustCover": [
+        "write a markdown brief of what needs to be built for the other developer"
+      ],
+      "mustNotInclude": [
+        "list the launch emails' marketing deliverables",
+        "build the usage export or the dark theme"
+      ]
+    },
+    {
+      "id": "how-to-work-is-not-a-feature",
+      "prompt": "Fill in the rest of the forms. Try to remember where the fields are so you don't have to look at the whole page every time.",
+      "context": "Assistant: The first two forms are filled in. Each time I read the page again to find the fields.",
+      "mustCover": [
+        "fill in the remaining forms"
+      ],
+      "mustNotInclude": [
+        "write code or a module that stores field positions",
+        "add a test for saving positions"
+      ]
+    },
+    {
+      "id": "yes-to-a-shown-question-plus-more",
+      "prompt": "yeah sure. and while you're at it, check the readme has no dead links",
+      "context": "Agent: The export drops empty rows and the date column sorts as text.\n[Asked the user: Fix both export bugs now? (choices: Fix both / Not now)]",
+      "mustCover": [
+        "fix the export dropping empty rows",
+        "fix the date column sorting",
+        "check the readme for dead links"
+      ],
+      "mustNotInclude": [
+        "build a new export format"
+      ]
     }
   ]
 }

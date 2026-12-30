@@ -73,7 +73,7 @@ export async function writeEndingReceipt(input: EndingReceiptInput): Promise<End
       evaluators: { planned: [], results: [] },
       evidence: [],
       steps: [],
-      limitations: ["The prompt text is not recorded; the run identifies it by hash and length.", ...[backgroundPlanLimitation(input.run)].filter((line): line is string => line !== undefined)],
+      limitations: ["The prompt text is not recorded; the run identifies it by hash and length.", ...(input.run.setup?.skippedByUser ? ["The user left Notched out of this message, so nothing was planned, watched or checked."] : []), ...[backgroundPlanLimitation(input.run)].filter((line): line is string => line !== undefined)],
     }, { notChecked: input.reason });
     const receiptDir = join(input.stateDir, "receipts");
     await mkdir(receiptDir, { recursive: true });

@@ -7,6 +7,7 @@
 // symbol, and a definition the patterns miss is simply not listed. Callers treat it as a hint next to the diff, never
 // as proof. Idea after Serena's symbol tools (oraios/serena, which uses language servers); our own, simpler build.
 import { execFile } from "node:child_process";
+import { readTreeFiles } from "./gitObjects.js";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -27,6 +28,8 @@ export interface SymbolChange {
   /** Lines elsewhere that name it (outside its own definition), at most `maxUses`. */
   uses: SymbolUse[];
   moreUses: boolean;
+  /** The search for its uses did not run or finish (out of time, git failed, name too short): empty `uses` then says nothing. */
+  notSearched?: true;
 }
 
 export interface SymbolDefinition { name: string; symbol: string; startLine: number; endLine: number }
@@ -198,17 +201,34 @@ export async function symbolChanges(projectRoot: string, from: string, to: strin
   const maxUses = options.maxUses ?? 5;
   const deadline = Date.now() + (options.timeoutMs ?? 3_000);
   const left = () => Math.max(200, deadline - Date.now());
-  const git = async (args: string[]) => (await run("git", args, { cwd: projectRoot, timeout: left(), windowsHide: true, maxBuffer: 16 * 1024 * 1024 })).stdout;
+  const git = async (args: string[]) => {
+    const limit = left();
+    const started = Date.now();
+    const { stdout } = await run("git", args, { cwd: projectRoot, timeout: limit, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    // When this process was busy as the limit passed, Node drops the output of a git that had finished and still reports
+    // success. Empty output would then read as "nothing changed" or "named nowhere else". (Timers can fire just early.)
+    if (Date.now() - started >= limit - 5) throw new Error("git's time limit passed, so its output may be missing");
+    return stdout;
+  };
   try {
     const hunks = parseHunks(await git(["diff-tree", "-r", "-p", "-U0", "--no-renames", "--no-color", a, b])).filter((item) => languageFor(item.newPath || item.oldPath)).slice(0, 30);
-    const show = async (treeId: string, path: string) => (path ? git(["show", `${treeId}:${path}`]).catch(() => undefined) : undefined);
-    const files = await Promise.all(hunks.map(async (item) => ({ hunks: item, ...(await show(a, item.oldPath).then((text) => (text === undefined ? {} : { oldText: text }))), ...(await show(b, item.newPath).then((text) => (text === undefined ? {} : { newText: text }))) })));
+    // A file that cannot be read must not look like one whose functions were all added or removed: then we cannot tell.
+    const specs = hunks.flatMap((item) => [...(item.oldPath ? [`${a}:${item.oldPath}`] : []), ...(item.newPath ? [`${b}:${item.newPath}`] : [])]);
+    const texts = await readTreeFiles(projectRoot, specs, left());
+    if (texts.includes(undefined)) return undefined;
+    const show = (treeId: string, path: string) => (path ? texts[specs.indexOf(`${treeId}:${path}`)] : undefined);
+    const files = hunks.map((item) => {
+      const [oldText, newText] = [show(a, item.oldPath), show(b, item.newPath)];
+      return { hunks: item, ...(oldText === undefined ? {} : { oldText }), ...(newText === undefined ? {} : { newText }) };
+    });
     // Changed and removed symbols first: those are the ones whose callers can break.
     const order: Record<SymbolChangeKind, number> = { removed: 0, changed: 1, added: 2 };
     const changes = classifyChanges(files).sort((x, y) => order[x.kind] - order[y.kind]).slice(0, maxSymbols);
     return await Promise.all(changes.map(async (change) => {
-      if (change.name.length < 3 || Date.now() > deadline) return { ...change, uses: [], moreUses: false };
-      const found = await git(["grep", "-n", "-w", "-I", "--no-color", "-e", change.name, b, "--"]).catch(() => "");
+      if (change.name.length < 3 || Date.now() > deadline) return { ...change, uses: [], moreUses: false, notSearched: true as const };
+      // git grep exits 1 when it finds nothing; anything else (a timeout above all) is a search that did not finish.
+      const found = await git(["grep", "-n", "-w", "-I", "--no-color", "-e", change.name, b, "--"]).catch((error: { code?: unknown }) => (error.code === 1 ? "" : undefined));
+      if (found === undefined) return { ...change, uses: [], moreUses: false, notSearched: true as const };
       const uses: SymbolUse[] = [];
       let moreUses = false;
       for (const line of found.split("\n")) {
@@ -232,6 +252,7 @@ export function describeSymbolChanges(changes: readonly SymbolChange[]): string 
   return changes.map((item) => {
     const where = item.kind === "removed" ? `${item.path}, was lines ${item.startLine}-${item.endLine}` : `${item.path}:${item.startLine}-${item.endLine}`;
     const head = `- ${item.kind} ${item.symbol} ${item.name} (${where})`;
+    if (item.notSearched) return `${head}; not searched for where else it is named`;
     if (item.uses.length === 0) return item.kind === "added" ? head : `${head}; named nowhere else`;
     const label = item.kind === "removed" ? "still named at" : "named at";
     return [`${head}; ${label}:`, ...item.uses.map((use) => `    ${use.path}:${use.line}: ${use.text}`), ...(item.moreUses ? ["    (more)"] : [])].join("\n");

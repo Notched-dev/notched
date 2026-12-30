@@ -114,6 +114,45 @@ test("a failing stop keeps counting attempts after a reopen: blocks and attempts
     assert.deepEqual(h.gates.map((context) => context.attempt), [1, 2, 3]);
   }));
 
+test("a run the gate gave up on is reopened by its background result and judged again", () =>
+  withHarness(async (h) => {
+    const runId = (await runHook(submit(h.dir, "fix the bug"), h.options)).record!.runId!;
+    h.verdict = "FAIL";
+    const giveUp = async () => {
+      for (let n = 0; n < 6; n += 1) if ((await runHook(stop(h.dir), h.options)).exitCode === HOOK_EXIT.proceed) return n;
+      throw new Error("the gate never gave up");
+    };
+    assert.ok(await giveUp() > 0, "the first failing stop holds the agent");
+    assert.equal((await h.store.loadRun(runId))?.endReason, "gate-failed");
+
+    const first = await runHook(submit(h.dir, NOTICE), h.options);
+    assert.equal(first.record!.runId, runId, "the result belongs to the run that started the work");
+    assert.match(first.stdout!, /with the same to-dos and report\. The run had stopped; its Stop gate runs again/);
+    assert.equal(h.planned, 1);
+    assert.equal((await h.store.loadRun(runId))?.status, "active");
+    assert.equal(await giveUp(), 0, "still failing: checked again, not held again");
+    assert.equal((await h.store.loadRun(runId))?.endReason, "gate-failed", "a failing run stays failed");
+
+    await runHook(submit(h.dir, NOTICE), h.options);
+    h.verdict = "PASS";
+    assert.equal((await runHook(stop(h.dir), h.options)).exitCode, HOOK_EXIT.proceed);
+    const run = await h.store.loadRun(runId);
+    assert.equal(run?.endReason, "stopped");
+    assert.equal(run?.gate?.lastVerdict, "PASS");
+    assert.equal(new Set(h.gates.map((gate) => gate.attempt)).size, h.gates.length, "every attempt has its own number, so its own receipt");
+    assert.equal((await h.store.loadSession("bg"))?.runIds.length, 1);
+  }));
+
+test("a run the gate gave up on stays closed when the user writes something new", () =>
+  withHarness(async (h) => {
+    const runId = (await runHook(submit(h.dir, "fix the bug"), h.options)).record!.runId!;
+    h.verdict = "FAIL";
+    for (let n = 0; n < 6 && (await runHook(stop(h.dir), h.options)).exitCode === HOOK_EXIT.block; n += 1);
+    const next = await runHook(submit(h.dir, "now add a button"), h.options);
+    assert.notEqual(next.record!.runId, runId);
+    assert.equal((await h.store.loadRun(runId))?.endReason, "gate-failed");
+  }));
+
 test("a run that ended any other way is not reopened, and the user's own words always start a new run", () =>
   withHarness(async (h) => {
     // No run yet: a background result starts one, as any prompt does (and the planner, not the store, says why).

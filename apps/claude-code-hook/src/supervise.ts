@@ -4,7 +4,7 @@ import { APPROVAL_MINUTES, isApproved, machineNotchedPath, requestApproval } fro
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { checkDefinitionChange } from "./checkChanges.js";
-import { commandWithoutData, protectedBashWrite } from "./bashWrites.js";
+import { commandWithoutData, protectedBashWrite, switchesNotched } from "./bashWrites.js";
 import { reportPath } from "@notched/adapter-claude-code";
 
 /**
@@ -163,13 +163,18 @@ function detectNotchedState(context: SuperviseContext, options: LiveSupervisorOp
   // Approvals are the user's clicks in Desktop; a command that reaches that route is the agent approving itself.
   // Heredoc bodies and quoted prose are data (writing Desktop's own source names the route), so only what the shell
   // runs counts, and only with something that makes a request.
-  if (tool === "Bash" && fullCommand && /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|fetch|http|node|python|deno|bun)\b/i.test(commandWithoutData(fullCommand)) && /api\/approvals/i.test(fullCommand.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2\b/g, ""))) {
-    return "This command reaches Notched Desktop's approvals, which only the user decides. Ask the user to answer in Desktop.";
+  if (tool === "Bash" && fullCommand && /\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|fetch|http|node|python|deno|bun)\b/i.test(commandWithoutData(fullCommand)) && /api\/(?:approvals|power)/i.test(fullCommand.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2\b/g, ""))) {
+    return `This command reaches Notched Desktop's ${/api\/power/i.test(fullCommand) ? "on/off switch" : "approvals"}, which only the user decides. Ask the user to answer in Desktop.`;
+  }
+  if ((tool === "Bash" || tool === "PowerShell") && fullCommand && switchesNotched(fullCommand)) {
+    return "This command switches Notched itself on or off, which only the user decides. If the user wants that, tell them: send `notched off` or `notched on` as a message, or use the switch in Notched Desktop.";
   }
   if (tool === "Bash" && fullCommand) {
-    const what = protectedBashWrite(fullCommand, reportPath(run.runId, options.logDir));
+    const what = protectedBashWrite(fullCommand, reportPath(run.runId, options.logDir), context.projectRoot);
     if (what) {
-      return `This command looks like it writes to ${what}. Changing that is the user's decision; ask the user. (Your own requirement report, ${reportPath(run.runId, options.logDir)}, is fine to write.)`;
+      // Creating the first one is allowed, but only through the file tools, where Notched can see what it says.
+      const first = what.startsWith("notched.config.json") ? " If there is no notched.config.json yet and the user said yes to these checks, create it with your Write tool instead: that is allowed, and the user does not have to do it." : "";
+      return `This command looks like it writes to ${what}. Changing that is the user's decision; ask the user.${first} (Your own requirement report, ${reportPath(run.runId, options.logDir)}, is fine to write.)`;
     }
   }
   return undefined;

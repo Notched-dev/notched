@@ -47,3 +47,28 @@ test("a project's notched.config.json wins, and an invalid one is an error rathe
   writeFileSync(join(root, "notched.config.json"), "{}");
   await assert.rejects(resolveProjectChecks(root), /Invalid notched\.config\.json/);
 });
+
+test("Godot test scripts are named, never run, and only in a Godot project", async () => {
+  const { describeNotFound, findLooseTests, folderHasCode, onlyDocuments, resolveProjectChecks } = await import("../src/index.js");
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "notched-godot-"));
+  try {
+    mkdirSync(join(dir, "tests"));
+    for (const name of ["run_tests.gd", "fight_test.gd", "test_jump.gd", "player.gd", "run_tests.gd.uid"]) writeFileSync(join(dir, "tests", name), "extends SceneTree\n");
+    assert.deepEqual(findLooseTests(dir), [], "without project.godot these are not known to be tests");
+    writeFileSync(join(dir, "project.godot"), "config_version=5\n");
+    assert.deepEqual(findLooseTests(dir), ["tests/fight_test.gd", "tests/run_tests.gd", "tests/test_jump.gd"]);
+    assert.match(describeNotFound(dir, "test"), /tests\/test_jump\.gd\. Ask the user once.*"command": \["godot", "--headless", "--path", "\.", "--script", "tests\/fight_test\.gd"\]/);
+    assert.equal(await resolveProjectChecks(dir), undefined, "a loose test is never run by itself");
+    rmSync(join(dir, "tests"), { recursive: true });
+    assert.equal(folderHasCode(dir), true, "a Godot project is code");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.equal(onlyDocuments(["README.md", "docs/a.rst"]), true);
+  assert.equal(onlyDocuments(["README.md", "a.ts"]), false);
+  assert.equal(onlyDocuments(["requirements.txt"]), false);
+  assert.equal(onlyDocuments([]), false);
+});

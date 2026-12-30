@@ -7,7 +7,11 @@ import { appendFile, lstat, mkdir, readFile, readdir, realpath } from "node:fs/p
 import { join, relative, sep } from "node:path";
 
 export const FEEDBACK_SCHEMA = "notched.feedback/1";
-export const FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review"] as const;
+/**
+ * `asked-for` is not about Notched being right: the user asked for what the chicken in the run list shows ("right"), or
+ * takes that back ("wrong"). It is left out of every right-or-wrong count.
+ */
+export const FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review", "asked-for"] as const;
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];
 export const FEEDBACK_VERDICTS = ["right", "wrong"] as const;
 export type FeedbackVerdict = (typeof FEEDBACK_VERDICTS)[number];
@@ -67,7 +71,7 @@ function view(value: unknown): { answer: FeedbackAnswerView; error: string } | {
   if (value["schema"] !== FEEDBACK_SCHEMA) return { answer: null, error: `schema must be '${FEEDBACK_SCHEMA}'.` };
   if (typeof value["runId"] !== "string" || !RUN_ID.test(value["runId"])) return { answer: null, error: "runId is not a valid run id." };
   const kind = value["kind"];
-  if (typeof kind !== "string" || !(FEEDBACK_KINDS as readonly string[]).includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review." };
+  if (typeof kind !== "string" || !(FEEDBACK_KINDS as readonly string[]).includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review, asked-for." };
   const verdict = value["verdict"];
   if (verdict !== "right" && verdict !== "wrong") return { answer: null, error: "verdict must be right or wrong." };
   if (!isIso(value["at"])) return { answer: null, error: "at must be an ISO UTC timestamp." };
@@ -88,7 +92,7 @@ function view(value: unknown): { answer: FeedbackAnswerView; error: string } | {
     if (kind === "final-review" && (typeof requirementId !== "string" || requirementId.trim().length === 0 || requirementId.length > 200)) {
       return { answer: null, error: "A final-review answer needs a non-empty requirementId (200 characters or fewer)." };
     }
-    if (kind === "gate-block" && requirementId !== undefined) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
+    if ((kind === "gate-block" || kind === "asked-for") && requirementId !== undefined) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
   }
   const answer: FeedbackAnswerView = {
     key: "",
@@ -239,7 +243,7 @@ export function feedbackSummary(answers: readonly FeedbackAnswerView[], windowSt
   wrong: number;
   byKind: Array<{ kind: FeedbackKind; answered: number; wrong: number }>;
 } {
-  const inWindow = answers.filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
+  const inWindow = answers.filter((answer) => answer.kind !== "asked-for").filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
   const byKind = FEEDBACK_KINDS.map((kind) => {
     const items = inWindow.filter((answer) => answer.kind === kind);
     return { kind, answered: items.length, wrong: items.filter((answer) => answer.verdict === "wrong").length };

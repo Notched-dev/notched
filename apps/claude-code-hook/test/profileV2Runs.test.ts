@@ -15,6 +15,7 @@ import { createProfileSetup } from "../src/setup.js";
 import { createLiveSupervisor } from "../src/supervise.js";
 import { createCouncilPlanner } from "../src/plan.js";
 import type { CouncilPanel, runCouncil } from "@notched/council";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 const FIXTURES = resolve(dirname(fileURLToPath(import.meta.url)), "../../../packages/profiles/test/fixtures");
 
@@ -66,7 +67,7 @@ async function withV2(pkg: { file: string; json?: object; copyFrom?: string }, s
   try {
     if (pkg.json) writeFileSync(join(libraryDir, pkg.file), JSON.stringify(pkg.json, null, 2));
     if (pkg.copyFrom) copyFileSync(pkg.copyFrom, join(libraryDir, pkg.file));
-    git(dir, "init", "-q");
+    initRepo(dir);
     writeFileSync(join(dir, "notched.config.json"), JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "unit", command: ["node", "-e", `process.exit(${checkExit})`], workingDirectory: ".", timeoutMs: 30000 }] }));
     writeFileSync(join(dir, "notched.council.json"), "{}");
     writeFileSync(join(dir, "notched.supervisor.json"), JSON.stringify({ schemaVersion: "notched.supervisor/1", provider: "openrouter", model: "test/model", budgets: { maxTotalTokens: 1000, maxCostUsd: 0.01, maxTimeMs: 1000, maxOutputTokens: 100 }, maxDiffChars: 1000 }));
@@ -105,9 +106,9 @@ test("the test flow is a valid v2 package", () => {
 test("a v2 edition adds the Profile's guidance to the prompt and says what it runs", () =>
   withV2(TEST_PKG, TEST_SELECTION, 0, async (h) => {
     const result = await runHook(prompt(h.dir), h.options);
-    assert.match(result.stdout!, /This run follows Test Flow · General · Standard/);
+    assert.match(result.stdout!, /This run follows Test Flow · General · Notch 2/);
     assert.match(result.stdout!, /the Stop gate runs this Profile's stop steps/);
-    assert.match(result.stdout!, /Guidance from Test Flow · General · Standard/);
+    assert.match(result.stdout!, /Guidance from Test Flow · General · Notch 2/);
     assert.match(result.stdout!, /Write the failing test first\./);
     const run = await h.store.loadRun(result.record!.runId!);
     assert.equal(run?.setup?.flow, "notched.profile/2");

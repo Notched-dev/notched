@@ -19,7 +19,7 @@ test("the built-in library offers Notched Core as three fixed, named editions", 
     assert.deepEqual(core?.executionModes, ["local"]);
     assert.equal(core?.defaultIntensityId, "standard");
     assert.deepEqual(core?.intensities.map((intensity) => intensity.editionId), ["notched/core-general-light", "notched/core-general-standard", "notched/core-general-strict"]);
-    assert.equal(core?.intensities[1]!.editionName, "Notched Core · General · Standard");
+    assert.equal(core?.intensities[1]!.editionName, "Notched Core · General · Notch 2");
     assert.deepEqual(core?.intensities[1]!.steps.map((step) => step.role), ["council", "builder", "supervisor", "gate"]);
     assert.ok(core?.intensities.every((intensity) => intensity.steps.every((step) => step.summary)));
     const council = (id: string) => core?.intensities.find((intensity) => intensity.id === id)?.steps.find((step) => step.role === "council");
@@ -134,15 +134,33 @@ test("General is the built-in general Profile; Notched Core is retired but still
     assert.equal(general?.retired, undefined, "General is offered");
     // Named after its sector, it says "General" once.
     assert.deepEqual(general?.intensities.map((intensity) => intensity.editionId), ["notched/general-light", "notched/general-standard", "notched/general-strict"]);
-    assert.equal(general?.intensities.find((intensity) => intensity.id === "standard")?.editionName, "General · Standard");
+    assert.equal(general?.intensities.find((intensity) => intensity.id === "standard")?.editionName, "General · Notch 2");
     // Retired versions keep their IDs, so old choices and receipts still find them.
     const core = all.filter((entry) => entry.profileId === "core");
     assert.deepEqual(core.map((entry) => entry.version).sort(), ["1.0", "1.1"]);
     assert.ok(core.every((entry) => entry.retired === true && entry.source === "built-in"));
     assert.equal(core[0]?.intensities.find((intensity) => intensity.id === "standard")?.editionId, "notched/core-general-standard");
-    assert.equal(core[0]?.intensities.find((intensity) => intensity.id === "standard")?.editionName, "Notched Core · General · Standard");
+    assert.equal(core[0]?.intensities.find((intensity) => intensity.id === "standard")?.editionName, "Notched Core · General · Notch 2");
     // A starter still names its sector.
     assert.equal(all.find((entry) => entry.profileId === "bugfix-proof-first")?.intensities[0]?.editionId, "notched/bugfix-proof-first-general-standard");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("people see Notched's levels as Notch 1, 2 and 3; ids, edition ids and package labels stay as published", async () => {
+  const { levelName } = await import("../src/library.js");
+  const empty = temp();
+  try {
+    const { entries } = await listLibrary({ libraryDir: empty });
+    const general = entries.find((entry) => entry.profileId === "general");
+    assert.deepEqual(general?.intensities.map((intensity) => intensity.label), ["Notch 1", "Notch 2", "Notch 3"]);
+    assert.deepEqual(general?.intensities.map((intensity) => intensity.id), ["light", "standard", "strict"]);
+    assert.ok(general?.intensities[2]!.editionId.endsWith("-strict"), "edition ids are unchanged");
+    assert.equal(general?.intensities[2]!.editionName, "General · Notch 3");
+    const pkg = general?.package as { editions?: Array<{ label: string }>; intensityVariants?: Array<{ label: string }> };
+    assert.deepEqual((pkg.editions ?? pkg.intensityVariants)!.map((item) => item.label), ["Light", "Standard", "Strict"], "the package itself is not rewritten");
+    assert.equal(levelName("thorough", "Thorough"), "Thorough", "another publisher's own level keeps its label");
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }

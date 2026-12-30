@@ -1,4 +1,4 @@
-import type { LibraryEntry, LibraryEntryV2 } from "@notched/profiles";
+import { levelName, type LibraryEntry, type LibraryEntryV2 } from "@notched/profiles";
 
 type Entry = LibraryEntry | LibraryEntryV2;
 
@@ -42,5 +42,5 @@ export function editionInCurrentProfile(
   if (!current) return { arg: `${fallback.editionId}@${general.version}` };
   if (!own) return { arg: `${fallback.editionId}@${general.version}`, note: `The Profile this project follows (${current.profileId} ${current.version}) is not in the library, so this switches the project to General.` };
   const has = own.intensities.map((intensity) => intensity.label).join(", ");
-  return { arg: `${fallback.editionId}@${general.version}`, note: `${own.displayName} ${own.version} has no ${editionKind} edition (it has ${has}), so this switches the project to General.` };
+  return { arg: `${fallback.editionId}@${general.version}`, note: `${own.displayName} ${own.version} has no ${levelName(editionKind, `${editionKind} edition`)} (it has ${has}), so this switches the project to General.` };
 }

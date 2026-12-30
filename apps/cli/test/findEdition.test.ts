@@ -3,7 +3,7 @@ import test from "node:test";
 import type { LibraryEntry } from "@notched/profiles";
 import { findEdition } from "../src/findEdition.js";
 
-const entry = (version: string) => ({ profileId: "p", version, intensities: [{ id: "standard", label: "Standard", editionId: "candidate/p-general-standard", editionName: "P · Standard", steps: [] }] }) as unknown as LibraryEntry;
+const entry = (version: string) => ({ profileId: "p", version, intensities: [{ id: "standard", label: "Standard", editionId: "candidate/p-general-standard", editionName: "P · Notch 2", steps: [] }] }) as unknown as LibraryEntry;
 
 test("without a version the newest is chosen and the others are named; with @version that one is", () => {
   const entries = [entry("1.0"), entry("1.10"), entry("1.2")];
@@ -25,7 +25,7 @@ test("--edition keeps the project's Profile; without that edition it is General,
   assert.deepEqual(editionInCurrentProfile(all, { profileId: "core", version: "1.0" }, "strict"), { arg: "notched/core-general-strict@1.0" });
   const noLight = editionInCurrentProfile(all, { profileId: "bugfix-proof-first", version: "1.1" }, "light")!;
   assert.equal(noLight.arg, "notched/general-light@1.1");
-  assert.match(noLight.note ?? "", /Bugfix: Proof First 1\.1 has no light edition \(it has Standard, Strict\), so this switches the project to General/);
+  assert.match(noLight.note ?? "", /Bugfix: Proof First 1\.1 has no Notch 1 \(it has Notch 2, Notch 3\), so this switches the project to General/);
   assert.deepEqual(editionInCurrentProfile(all, undefined, "standard"), { arg: "notched/general-standard@1.1" }, "no choice yet: General");
   assert.match(editionInCurrentProfile(all, { profileId: "gone", version: "1.0" }, "strict")!.note ?? "", /is not in the library/);
   assert.equal(editionInCurrentProfile(all, { profileId: "bugfix-proof-first", version: "1.1" }, "quick"), undefined, "neither has it");

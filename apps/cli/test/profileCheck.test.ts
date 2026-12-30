@@ -60,7 +60,7 @@ test("profile check on a machine without Council or Supervisor settings: valid e
   const text = describeProfileCheck(one).join("\n");
   assert.match(text, /needs setup candidate\/feature-acceptance-first-general-standard: valid; runs here once Council settings \(notched\.council\.json\)/);
   assert.doesNotMatch(text, /CAN'T RUN/);
-  assert.match(text, /All valid, and the Claude Code hook can run every strictness level\. \d+ levels? needs? Council settings/);
+  assert.match(text, /All valid, and the Claude Code hook can run every notch\. \d+ levels? needs? Council settings/);
 
   // A setup gap never hides a Profile problem: the threshold is checked as if the settings were there.
   writeFileSync(join(folder, "low.json"), JSON.stringify({ ...good, id: "low-threshold", blocks: { ...good.blocks, triage: { ...good.blocks.triage, settings: { threshold: 0.3 } } } }));

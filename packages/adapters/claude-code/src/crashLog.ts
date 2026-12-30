@@ -294,7 +294,7 @@ function sensitiveStrings(stdin: string | undefined): string[] {
 }
 
 /** The source hash of the built hook running this process, from hook-build.json next to hook.mjs. */
-async function readHookBuild(): Promise<string | undefined> {
+export async function readHookBuild(): Promise<string | undefined> {
   try {
     const script = process.argv[1];
     if (!script || basename(script) !== "hook.mjs") return undefined;

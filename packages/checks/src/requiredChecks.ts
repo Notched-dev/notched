@@ -32,18 +32,33 @@ export interface RequiredCheckMatch {
   matched: Map<string, string>;
   /** Matches made by what the check runs, not by its id (the receipt says so). */
   byRole: Array<{ required: string; checkId: string; role: CheckRole }>;
+  /** Required id → every check that must pass for it, when several found setups stand for it together. */
+  together: Map<string, string[]>;
   /** Required ids with no single matching check, with a sentence saying what to do. */
   missing: Array<{ required: string; advice: string }>;
 }
 
-export function matchRequiredChecks(required: readonly string[], checks: ReadonlyArray<{ id: string; argv: readonly string[] }>): RequiredCheckMatch {
+/**
+ * `together`: the checks were found in several folders, not named by a person, so all that do the required job must
+ * pass. For checks from a config file Notched keeps to one, and never guesses between two.
+ */
+export function matchRequiredChecks(required: readonly string[], checks: ReadonlyArray<{ id: string; argv: readonly string[] }>, options: { together?: boolean } = {}): RequiredCheckMatch {
   const matched = new Map<string, string>();
+  const together = new Map<string, string[]>();
   const byRole: RequiredCheckMatch["byRole"] = [];
   const missing: RequiredCheckMatch["missing"] = [];
   const names = checks.map((check) => `'${check.id}'`).join(", ") || "none";
   for (const id of required) {
-    if (checks.some((check) => check.id === id)) { matched.set(id, id); continue; }
     const role = roleOfRequired(id);
+    if (options.together && role) {
+      const all = checks.filter((check) => check.id === id || (!required.includes(check.id) && checkRole(check.id, check.argv) === role));
+      if (all.length > 1) {
+        matched.set(id, all[0]!.id);
+        together.set(id, all.map((check) => check.id));
+        continue;
+      }
+    }
+    if (checks.some((check) => check.id === id)) { matched.set(id, id); continue; }
     const fits = role ? checks.filter((check) => !required.includes(check.id) && checkRole(check.id, check.argv) === role) : [];
     if (role && fits.length === 1) {
       matched.set(id, fits[0]!.id);
@@ -54,5 +69,5 @@ export function matchRequiredChecks(required: readonly string[], checks: Readonl
       missing.push({ required: id, advice: `no check here ${role ? `runs ${role === "test" ? "tests" : role === "typecheck" ? "a type check" : role}` : `is named '${id}'`} (the project's checks: ${names}); add one with the id '${id}' to the project's checks (notched.config.json).` });
     }
   }
-  return { matched, byRole, missing };
+  return { matched, byRole, together, missing };
 }

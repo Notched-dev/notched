@@ -50,9 +50,18 @@ test("after install, a bare project gets the machine setup, and a key is reporte
   assert.match(all, /OpenRouter key \([^)]*\): found in .*\.env\.local/);
   assert.match(all, /Jev key \(Council's quick check\): missing \(optional: the next quick-check model answers\)/, "an empty assignment is not a key");
   assert.match(all, /Council settings: this machine's notched\.council\.json/);
-  assert.match(all, /Profile: General · Standard .*; Claude Code's hook runs it here/);
+  assert.match(all, /Profile: General · Notch 2 .*; Claude Code's hook runs it here/);
   assert.match(all, /test: npm run test \(found in the "test" script in package\.json\)/);
   assert.equal(all.includes("sk-secret-value"), false);
+});
+
+test("doctor warns when it cannot see what changes in a folder, and only then", async (t) => {
+  const s = scratch(t);
+  assert.doesNotMatch(text(await diagnose(s.project, s.environment)), /cannot see which files change/);
+  mkdirSync(join(s.project, "many"));
+  for (let n = 0; n < 10_001; n += 1) writeFileSync(join(s.project, "many", String(n)), "");
+  const line = (await diagnose(s.project, s.environment)).find((item) => /cannot see which files change/.test(item.text));
+  assert.equal(line?.level, "warn");
 });
 
 test("a project with its own Notched hooks is named as deciding there", async (t) => {
@@ -72,7 +81,7 @@ test("doctor says what leaves the machine, naming the providers and models from 
   assert.equal(lines.length, 3);
   assert.match(lines[0]!, /each prompt here .* goes to openrouter \(/);
   assert.match(lines[0]!, /Nothing is sent without a key/);
-  assert.match(lines[1]!, /diff, check output, and the agent's claims go to openrouter \(.*\) once at the stop/);
+  assert.match(lines[1]!, /diff, check output, and the agent's claims \(for an evaluator also the local time and the file names in commits they mention\) go to openrouter \(.*\) once at the stop/);
   assert.match(lines[2]!, /the rule's finding and the run's last tool calls .* go to openrouter \(.*\), only when that rule flags/);
   assert.deepEqual(await outboundData(join(s.root, "elsewhere"), { NOTCHED_HOME: join(s.root, "none") }), [], "no settings, nothing to send");
 });
@@ -157,4 +166,26 @@ test("doctor names the model each of an edition's model steps uses here, resolve
   assert.match(editionModelLines(graph, config, keys)[0]!, /goes to openrouter \(vendor\/strong\), what this machine's Supervisor settings mean by "strong"\.$/);
   review.model = { kind: "fast" };
   assert.match(editionModelLines(graph, config, keys)[0]!, /goes to openrouter \(vendor\/own\), the Supervisor's own model, because this machine's Supervisor settings name no "fast" model\.$/);
+});
+
+test("doctor names loose test scripts, and a pytest setup found below the top folder", async (t) => {
+  const s = scratch(t);
+  mkdirSync(join(s.project, "business"));
+  writeFileSync(join(s.project, "business", "test_app.py"), "print(1)\n");
+  assert.match(text(await diagnose(s.project, s.environment)), /does not know whether it may run them: business\/test_app\.py/);
+  mkdirSync(join(s.project, "repo", "backend"), { recursive: true });
+  writeFileSync(join(s.project, "repo", "backend", "pytest.ini"), "[pytest]\n");
+  assert.match(text(await diagnose(s.project, s.environment)), /pytest: python -m pytest in repo\/backend/);
+});
+
+test("doctor warns when the installed plugin lacks a command this Notched has, and only then", async (t) => {
+  const s = scratch(t);
+  const plugin = join(s.root, "installed");
+  mkdirSync(join(plugin, "commands"), { recursive: true });
+  mkdirSync(join(s.environment.CLAUDE_CONFIG_DIR, "plugins"), { recursive: true });
+  writeFileSync(join(s.environment.CLAUDE_CONFIG_DIR, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "notched@notched": [{ installPath: plugin }] } }));
+  for (const name of ["light", "off", "on", "open", "standard", "status", "strict"]) writeFileSync(join(plugin, "commands", `${name}.md`), "x");
+  assert.match(text(await diagnose(s.project, s.environment)), /out of date: it has no \/notched:skip\./);
+  writeFileSync(join(plugin, "commands", "skip.md"), "x");
+  assert.doesNotMatch(text(await diagnose(s.project, s.environment)), /out of date/);
 });

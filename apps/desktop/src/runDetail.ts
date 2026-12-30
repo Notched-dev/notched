@@ -7,6 +7,7 @@ import {
   readCouncilRecord,
   readRequirementReport,
   RunStore,
+  type CaughtItem,
   type CouncilRunRecord,
   type RequirementReportRead,
 } from "@notched/adapter-claude-code";
@@ -21,6 +22,8 @@ export interface RunGateView {
   receiptPath: string | null;
   /** How many gate attempts in a row ended with the same result; the stuck guard releases at 3. */
   repeats: number | null;
+  /** What Notched itself saw this agent do to the project's tests and checks. */
+  caught: CaughtItem[];
 }
 
 export interface RunSetupView {
@@ -172,9 +175,16 @@ function readGate(value: unknown): { gate: RunGateView | null; errors: string[] 
       reasons: [...(reasons as string[])],
       receiptPath: typeof receiptPath === "string" ? receiptPath : null,
       repeats: typeof repeats === "number" ? repeats : null,
+      caught: Array.isArray(value["caught"]) ? value["caught"].filter(isCaughtItem) : [],
     },
     errors: [],
   };
+}
+
+function isCaughtItem(value: unknown): value is CaughtItem {
+  return isRecord(value) && ["tests-removed", "tests-switched-off", "checks-changed"].includes(value["kind"] as string)
+    && Array.isArray(value["names"]) && value["names"].length > 0 && value["names"].every((name) => typeof name === "string")
+    && Number.isSafeInteger(value["count"]) && Number.isSafeInteger(value["attempt"]) && (value["attempt"] as number) > 0;
 }
 
 function readSetup(value: unknown): RunSetupView | null {

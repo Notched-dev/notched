@@ -110,10 +110,12 @@ test("signed in to Hosted with no Jev there: the probe asks the fast model inste
   const dir = mkdtempSync(join(tmpdir(), "notched-jev-probe-"));
   try {
     let modelAsked = 0;
-    const decide = async () => { throw new HostedError(503, "unavailable", "Jev is not available on Notched Hosted."); };
+    let hostedAsked = 0;
+    const decide = async () => { hostedAsked++; throw new HostedError(503, "unavailable", "Jev is not available on Notched Hosted."); };
     const fallback: ProbeDecider = async () => { modelAsked++; return { probabilities: { on_task: 0 }, provider: "hosted", model: "fast", usage: { allowanceShare: 0.001 } }; };
     const probe = createJevProbe({ getEnvironment: async () => ({ NOTCHED_HOSTED_TOKEN: "t" }), decide: decide as never, fallback });
     const out = await probe(context(dir), { action: "allow" });
+    assert.equal(hostedAsked, 1, "Hosted is asked first; without this the test passed on code that never asked it");
     assert.equal(modelAsked, 1);
     assert.equal(out.action, "nudge");
     assert.match(out.action === "nudge" ? out.message : "", /quick model check/);

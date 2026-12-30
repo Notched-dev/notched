@@ -166,3 +166,20 @@ test("what earlier runs taught Notched about the project reaches every member an
     assert.ok(call.system.length < 12_000, "the block is bounded");
   }
 });
+
+test("two balanced members get this machine's two members in order, not the first one twice; when both are one model, both share it", async () => {
+  const twoBalanced: CouncilPanel = {
+    members: [{ persona: "builder", prompt: "BUILDER", model: { kind: "balanced" } }, { persona: "checker", prompt: "CHECKER", model: { kind: "balanced" } }],
+    judge: { prompt: "JUDGE", model: { kind: "strong" } },
+  };
+  const result = await runCouncil({ prompt: "Fix the crash." }, process.cwd(), {
+    config: machine, panel: twoBalanced, providers: { openrouter: new Recorder("openrouter"), openai: new Recorder("openai") }, getEnvironment: async () => ({ OPENROUTER_API_KEY: "k", OPENAI_API_KEY: "k2" }),
+  });
+  assert.equal(result.status, "OK", result.reasons.join(" "));
+  assert.deepEqual(result.panel?.members.map((seat) => `${seat.id}:${seat.model}`), ["builder:vendor/balanced-model", "checker:vendor/other-model"]);
+  const oneMember = config({ schemaVersion: "notched.council/2", tier: "cheap", budgets, triage: { confidenceThreshold: 0.85, models: [{ provider: "openrouter", model: "vendor/lite" }] }, members: [{ id: "judge", provider: "openrouter", model: "vendor/strong-model" }, { id: "pragmatist", provider: "openrouter", model: "vendor/balanced-model" }, { id: "visionary", provider: "openrouter", model: "vendor/balanced-model" }] });
+  const shared = await runCouncil({ prompt: "Fix the crash." }, process.cwd(), {
+    config: oneMember, panel: twoBalanced, providers: { openrouter: new Recorder("openrouter") }, getEnvironment: async () => ({ OPENROUTER_API_KEY: "k" }),
+  });
+  assert.deepEqual(shared.panel?.members.map((seat) => seat.model), ["vendor/balanced-model", "vendor/balanced-model"]);
+});

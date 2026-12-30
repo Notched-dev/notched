@@ -1,9 +1,9 @@
 // Read-only usage and outcomes for this project's Claude Code runs: what Notched's model calls cost and what they
 // achieved. Every number is aggregated from validated per-run records; invalid or unreadable records are counted
 // separately and never mixed into totals. Money follows whose key paid, per call.
-import { readFile, readdir } from "node:fs/promises";
-import { join } from "node:path";
-import { RUN_SCHEMA, type CouncilRunRecord } from "@notched/adapter-claude-code";
+import { readFile, readdir, stat } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { councilRecordPath, reportPath, RUN_SCHEMA, type CouncilRunRecord } from "@notched/adapter-claude-code";
 import { readRunDetail, resolveReceiptFile, resolveStateDir, type RunDetailView } from "./runDetail.js";
 import { editionForSelection, listedLibrary } from "./library.js";
 import { feedbackSummary, readFeedback, type FeedbackAnswerView, type FeedbackKind } from "./feedback.js";
@@ -180,7 +180,7 @@ export interface UsageReport {
 export interface HostedCallView {
   runId: string;
   memberId: string;
-  role: "triage" | "council";
+  role: "triage" | "council" | "review";
   providerId: string;
   modelId: string;
   planShare: number | null;
@@ -262,10 +262,17 @@ function isoOrNull(value: unknown): string | null {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
-/** Whose key paid for this call decides what may be shown. Absent billing predates hosted and is the user's own key. */
+/**
+ * Whose key paid for this call decides what may be shown. Notched's own records do not say it in words: a call on
+ * Notched Hosted names `hosted` as its provider and reports a share of the plan. Any other call without billing is the
+ * user's own key.
+ */
 function billingOf(call: unknown): { kind: BillingKind; planShare: number | null; label: string } {
   if (!isRecord(call)) return { kind: "unknown", planShare: null, label: "unrecognized" };
   const billing = call["billing"];
+  if (billing === undefined && (call["providerId"] === "hosted" || isNumber(call["allowanceShare"]))) {
+    return { kind: "hosted", planShare: isNumber(call["allowanceShare"]) ? (call["allowanceShare"] as number) : null, label: "hosted" };
+  }
   if (billing === undefined || billing === "own-key") return { kind: "user-paid", planShare: null, label: typeof billing === "string" ? billing : "own-key (predates hosted)" };
   if (billing === "hosted") return { kind: "hosted", planShare: null, label: "hosted" };
   if (typeof billing === "string") return { kind: "unknown", planShare: null, label: billing };
@@ -314,7 +321,7 @@ async function readDetails(projectRoot: string, runs: readonly RunFile[]): Promi
   return results;
 }
 
-async function listRuns(stateDir: string): Promise<{ runs: RunFile[]; invalid: Array<{ file: string; error: string }> }> {
+async function listRuns(stateDir: string, knownStart?: (file: string) => Promise<string | undefined>): Promise<{ runs: RunFile[]; invalid: Array<{ file: string; error: string }> }> {
   const invalid: Array<{ file: string; error: string }> = [];
   let files: string[];
   try {
@@ -324,6 +331,11 @@ async function listRuns(stateDir: string): Promise<{ runs: RunFile[]; invalid: A
   }
   const runs: RunFile[] = [];
   for (const file of files) {
+    const known = await knownStart?.(file);
+    if (known !== undefined) {
+      runs.push({ runId: file.slice(0, -".json".length), startedAt: known, file });
+      continue;
+    }
     const text = await readFile(join(stateDir, "runs", file), "utf8").catch(() => undefined);
     if (text === undefined) {
       invalid.push({ file, error: "the run file could not be read" });
@@ -674,9 +686,15 @@ export async function readUsageReport(projectRoot: string, period: UsagePeriod, 
     for (const call of attempt.calls) addSupervisorCall(call, runId);
   }
 
-  /** One Supervisor model call (final review, a Profile's evaluator, or a look when a rule flagged), paid on the user's key. */
+  /** One Supervisor model call (final review, a Profile's evaluator, or a look when a rule flagged). */
   function addSupervisorCall(call: { costUsd?: number | null; inputTokens: number; outputTokens: number; providerId: string; answeredModelId: string }, runId: string): void {
-    {
+    if (call.providerId === "hosted") {
+      reviewUsage.calls += 1;
+      hosted.calls += 1;
+      hosted.withoutPlanShare += 1;
+      hosted.callList.push({ runId, memberId: "supervisor", role: "review", providerId: "hosted", modelId: call.answeredModelId, planShare: null });
+      timelineFor(runId, { tokens: 0, costUsd: undefined, hosted: true, unknown: false });
+    } else {
       const costUsd = call.costUsd ?? undefined;
       const inputTokens = call.inputTokens;
       const outputTokens = call.outputTokens;
@@ -827,6 +845,24 @@ function emptyMoney(): UsageReport["money"] {  return {
 }
 
 
+/**
+ * Finished runs already summarised by this process, so Home does not read them again. An entry holds while the files
+ * its summary came from (run, Council record, report, receipt) keep their size and modified time. The Profile's edition
+ * is not kept: it depends on the library, which can change on its own.
+ */
+interface KeptSummary {
+  files: string[];
+  stamp: string;
+  summary: Omit<RunSummaryView, "edition">;
+  profile: NonNullable<RunDetailView["setup"]>["profile"];
+}
+const keptSummaries = new Map<string, KeptSummary>();
+
+async function stampOf(files: readonly string[]): Promise<string> {
+  const stamps = await Promise.all(files.map((file) => stat(file).then((info) => `${info.mtimeMs}:${info.size}`, () => "-")));
+  return stamps.join("|");
+}
+
 /** One summary per run for the Home and Runs screens, in reverse chronological order. */
 export async function readRunSummaries(projectRoot: string): Promise<{ runs: RunSummaryView[]; invalid: Array<{ file: string; error: string }> }> {
   let stateDir: string;
@@ -835,11 +871,31 @@ export async function readRunSummaries(projectRoot: string): Promise<{ runs: Run
   } catch {
     return { runs: [], invalid: [] };
   }
-  const listing = await listRuns(stateDir);
+  const unchanged = new Map<string, KeptSummary>();
+  const listing = await listRuns(stateDir, async (file) => {
+    const runId = file.slice(0, -".json".length);
+    const kept = keptSummaries.get(join(stateDir, runId));
+    if (!kept || kept.stamp !== (await stampOf(kept.files))) return undefined;
+    unchanged.set(runId, kept);
+    return kept.summary.startedAt;
+  });
   const library = await listedLibrary();
+  const editionOf = (profile: KeptSummary["profile"]): RunSummaryView["edition"] => {
+    const edition = profile ? editionForSelection(profile, library.entries) : null;
+    return edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null;
+  };
   const runs: RunSummaryView[] = [];
-  const details = await readDetails(projectRoot, listing.runs);
-  for (const [index, file] of listing.runs.entries()) {
+  for (const kept of unchanged.values()) runs.push({ ...kept.summary, reported: { ...kept.summary.reported }, edition: editionOf(kept.profile) });
+  const fresh = listing.runs.filter((file) => !unchanged.has(file.runId));
+  // Stamped before the read, so a file written while it is read is read again next time.
+  const stamps = await Promise.all(
+    fresh.map(async (file) => {
+      const files = [join(stateDir, "runs", file.file), councilRecordPath(stateDir, file.runId), reportPath(file.runId, stateDir)];
+      return { files, stamp: await stampOf(files) };
+    }),
+  );
+  const details = await readDetails(projectRoot, fresh);
+  for (const [index, file] of fresh.entries()) {
     try {
       const read = details[index]!;
       if ("error" in read) throw read.error;
@@ -849,8 +905,8 @@ export async function readRunSummaries(projectRoot: string): Promise<{ runs: Run
       for (const row of detail.reportRows) reported[row.status] += 1;
       const waivers = reported.OUT_OF_SCOPE;
       const costUsd = detail.council.state === "ok" && isNumber(detail.council.record.totals.costUsd) ? detail.council.record.totals.costUsd : null;
-      const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries) : null;
-      runs.push({
+      const profile = detail.setup?.profile ?? null;
+      const summary: Omit<RunSummaryView, "edition"> = {
         runId: file.runId,
         startedAt: file.startedAt,
         endedAt: detail.endedAt,
@@ -870,11 +926,17 @@ export async function readRunSummaries(projectRoot: string): Promise<{ runs: Run
         receiptValid: detail.receipt?.exists ? (detail.receipt.verification?.valid ?? null) : null,
         planProblem: detail.planProblem,
         promptLength: detail.prompt.length,
-        edition: edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null,
         setupProblem: detail.setupProblem,
         advisory: detail.setup?.requirements === "advisory",
         gateRepeats: detail.gate?.repeats ?? null,
-      });
+      };
+      runs.push({ ...summary, edition: editionOf(profile) });
+      if (detail.status !== "active") {
+        const { files, stamp } = stamps[index]!;
+        // The receipt's path is known only after the read; its stamp is taken now.
+        const receipt = detail.receipt ? [resolve(projectRoot, detail.receipt.path)] : [];
+        keptSummaries.set(join(stateDir, file.runId), { files: [...files, ...receipt], stamp: [stamp, ...(receipt.length ? [await stampOf(receipt)] : [])].join("|"), summary, profile });
+      }
     } catch (error) {
       listing.invalid.push({ file: file.file, error: `the run summary could not be built: ${error instanceof Error ? error.message : String(error)}` });
     }

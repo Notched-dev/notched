@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { projectProfileFileText } from "@notched/profiles";
 import { readProfileFileSnapshot, writeProfileFileIfUnchanged } from "../src/profilePick.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(process.cwd());
@@ -17,7 +18,7 @@ test("profile pick previews without writing, writes only with --yes, and refuses
   t.after(() => rm(project, { recursive: true, force: true }));
   await mkdir(join(project, "src"), { recursive: true });
   await writeFile(join(project, "src/index.ts"), "export {};\n");
-  await execFileAsync("git", ["init", "--quiet"], { cwd: project });
+  initRepo(project);
 
   const preview = await execFileAsync(process.execPath, [cliEntry, "apps/cli/src/index.ts", "profile", "pick", "--project", project, "--write"], { cwd: repoRoot, encoding: "utf8" });
   assert.match(preview.stdout, /Recommended: notched\/core-general-light/);

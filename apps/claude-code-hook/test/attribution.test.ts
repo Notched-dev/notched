@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +6,10 @@ import { test } from "node:test";
 import { HOOK_EXIT, runHook, type HookOptions } from "@notched/adapter-claude-code";
 import { attributeFiles, describeFailure, explainFailure, filesInOutput } from "../src/attribution.js";
 import { createCoreStopGate } from "../src/gate.js";
+import { commitAll } from "../../../scripts/test-repo.js";
 
 function gitProject(failingOutput: string): string {
   const dir = mkdtempSync(join(tmpdir(), "notched-attr-"));
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, windowsHide: true, stdio: "ignore" });
-  git("init", "-q");
   writeFileSync(join(dir, "mine.ts"), "export const a = 1;\n");
   writeFileSync(join(dir, "theirs.ts"), "export const b = 1;\n");
   writeFileSync(join(dir, ".gitignore"), ".notched/\n");
@@ -19,8 +17,7 @@ function gitProject(failingOutput: string): string {
     join(dir, "notched.config.json"),
     JSON.stringify({ schemaVersion: "notched.checks/1", checks: [{ id: "typecheck", command: ["node", "-e", `console.log(${JSON.stringify(failingOutput)}); process.exit(2)`], workingDirectory: ".", timeoutMs: 30000 }] }),
   );
-  git("add", "-A");
-  git("commit", "-q", "-m", "init");
+  commitAll(dir);
   return dir;
 }
 const options = (dir: string): HookOptions => ({ projectRoot: dir, stopGate: createCoreStopGate() });
@@ -134,5 +131,49 @@ test("a failure is 'others only' when it points only at files the builder did no
     assert.equal((await explainFailure(root, "check.log", { editedByBuilder: new Set(), changedDuringRun: new Set(["src/theirs.ts"]) }))?.othersOnly, true, "names nothing, and the builder edited nothing");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the command a package script echoes is not a file the failure is about", () => {
+  const root = mkdtempSync(join(tmpdir(), "notched-attr-"));
+  try {
+    mkdirSync(join(root, "scripts"));
+    for (const file of ["scripts/check.mjs", "tsconfig.json", "a.ts"]) writeFileSync(join(root, file), "");
+    assert.deepEqual(filesInOutput("$ node scripts/check.mjs && tsc -p tsconfig.json\na.ts(1,1): error TS1\n", root), ["a.ts"], "pnpm, yarn and bun");
+    assert.deepEqual(filesInOutput("\n> demo@1.0.0 test\n> node scripts/check.mjs\n\na.ts(1,1): error TS1\n", root), ["a.ts"], "npm");
+    assert.deepEqual(filesInOutput("Error in scripts/check.mjs\n> 12 | import './a.ts'\n", root), ["scripts/check.mjs", "a.ts"], "a real error and a code frame still count");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a builder that edited no project file is not held for a failure in files nobody changed; one that edited any still is", async () => {
+  const root = mkdtempSync(join(tmpdir(), "notched-attr-"));
+  try {
+    writeFileSync(join(root, "old.ts"), "");
+    writeFileSync(join(root, "check.log"), "old.ts(1,1): error\n");
+    const others = (edited: string[], changed: string[]) => explainFailure(root, "check.log", { editedByBuilder: new Set(edited), changedDuringRun: new Set(changed) }).then((found) => found?.othersOnly);
+    assert.equal(await others([], ["theirs.ts"]), true);
+    assert.equal(await others([".notched/claude-code/reports/a.json", "C:/Users/me/notes.md", "/tmp/x.ts", "../other/y.ts"], ["theirs.ts"]), true, "its run report and files outside the project are not project edits");
+    assert.equal(await others(["README.md"], ["README.md", "theirs.ts"]), false, "any project edit could be the cause");
+    assert.equal(await others([], [".notched/claude-code/runs/a.json"]), false, "nothing else changed either, so nothing points at others");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an agent that edited nothing is told once about a failure it did not cause, may then stop, and the run is never a pass", async () => {
+  const dir = gitProject("$ node mine.ts\ntheirs.ts is stale, see mine.ts");
+  try {
+    await runHook(event(dir, { hook_event_name: "UserPromptSubmit", prompt: "what now?" }), options(dir));
+    writeFileSync(join(dir, "package.json"), "{}\n"); // another agent, or Bash
+    const first = await runHook(event(dir, { hook_event_name: "Stop" }), options(dir));
+    assert.equal(first.exitCode, HOOK_EXIT.block);
+    assert.match(first.stderr ?? "", /most likely by another agent/);
+    const second = await runHook(event(dir, { hook_event_name: "Stop", stop_hook_active: true }), options(dir));
+    assert.equal(second.exitCode, HOOK_EXIT.proceed);
+    assert.equal(second.record?.gateVerdict, "FAIL");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

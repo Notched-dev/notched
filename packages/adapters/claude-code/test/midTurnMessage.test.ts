@@ -114,3 +114,42 @@ test("joining can be turned off, and a message whose planning fails keeps the ru
     const off = await runHook(submit(h, "also one more thing", true), { ...h.options, joinMidTurnMessages: false });
     assert.notEqual(off.record!.runId, runId);
   }));
+
+test("'skip notched:' sent while working is not planned but the run stays checked; real work sent during a skipped message gets a run of its own", () =>
+  withHarness(async (h) => {
+    const runId = (await runHook(submit(h, "fix the bug", false), h.options)).record!.runId!;
+    const joined = await runHook(submit(h, "skip notched: are you almost done?", true), h.options);
+    assert.equal(joined.record!.runId, runId);
+    assert.match(joined.stdout ?? "", /left Notched out of this message.*still checked/);
+    assert.equal(h.contexts.length, 1, "the message was not planned");
+    const run = (await h.store.loadRun(runId))!;
+    assert.notEqual(run.setup?.gate, false);
+    assert.deepEqual(run.requirements?.map((item) => item.id), ["fix-bug"]);
+    appendFileSync(h.transcript, queue("remove", "skip notched: are you almost done?", { reason: "absorbed_mid_turn" }));
+    const skipped = (await runHook(submit(h, "skip notched: what time is it?", false), h.options)).record!.runId!;
+    assert.equal((await h.store.loadRun(skipped))!.setup?.skippedByUser, true);
+    const work = (await runHook(submit(h, "also fix the other bug", true), h.options)).record!.runId!;
+    assert.notEqual(work, skipped);
+    assert.equal((await h.store.loadRun(work))!.setup?.skippedByUser, undefined);
+  }));
+
+test("a to-do the user's newer message changed is replaced by the new one, stays on the run, and is never dropped without one", () =>
+  withHarness(async (h) => {
+    const plans = [
+      { requirements: [{ id: "dragon-place", description: "The dragon is a place." }, { id: "add-shop", description: "Add a shop." }] },
+      { requirements: [{ id: "dragon-boss", description: "The dragon is the boss." }], replaces: [{ oldId: "dragon-place", newId: "dragon-boss" }, { oldId: "add-shop", newId: "not-planned" }] },
+      { requirements: [{ id: "dragon-place", description: "The dragon is a place after all." }], replaces: [{ oldId: "dragon-boss", newId: "dragon-place" }] },
+    ];
+    const options: HookOptions = { ...h.options, planRun: async () => plans.shift()! };
+    const runId = (await runHook(submit(h, "make the dragon a place, and add a shop", false), options)).record!.runId!;
+    const joined = await runHook(submit(h, "or no, the dragon is the boss", true), options);
+    assert.match(joined.stdout ?? "", /The user's message changed 'dragon-place', so 'dragon-boss' takes its place\. Leave 'dragon-place' out of your report\./);
+    assert.doesNotMatch(joined.stdout ?? "", /- dragon-place:/);
+    const run = (await h.store.loadRun(runId))!;
+    assert.deepEqual(run.requirements?.map((item) => item.id), ["add-shop", "dragon-boss"], "a to-do whose replacement was not planned stays");
+    assert.deepEqual(run.replacedRequirements?.map(({ id, replacedBy, messageSha256 }) => ({ id, replacedBy, messageSha256 })), [{ id: "dragon-place", replacedBy: "dragon-boss", messageSha256: run.messages![0]!.sha256 }]);
+    await runHook(submit(h, "sorry, a place after all", true), options);
+    const again = (await h.store.loadRun(runId))!;
+    assert.deepEqual(again.requirements?.map((item) => item.id), ["add-shop", "dragon-place-2"], "an id that was replaced is not used again");
+    assert.deepEqual(again.replacedRequirements?.map((item) => item.replacedBy), ["dragon-boss", "dragon-place-2"]);
+  }));

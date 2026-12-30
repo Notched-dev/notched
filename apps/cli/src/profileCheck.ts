@@ -111,10 +111,10 @@ export function describeProfileCheck(result: ProfileCheckResult): string[] {
   }
   if (result.packages.length === 0 && result.invalid.length === 0) lines.push("No Profile packages found, so nothing was checked.");
   if (!result.ok) lines.push("Not every package is valid and runnable by the Claude Code hook (see above).");
-  else if (result.ready) lines.push("All valid, and every strictness level runs in Claude Code here.");
+  else if (result.ready) lines.push("All valid, and every notch runs in Claude Code here.");
   else {
     const count = result.packages.reduce((sum, item) => sum + item.editions.filter((edition) => edition.state === "needs-setup").length, 0);
-    lines.push(`All valid, and the Claude Code hook can run every strictness level. ${count === 1 ? "1 level needs" : `${count} levels need`} ${settingsText(result.needsSettings)}, which this machine does not have yet; that is a setup step here, not a problem in the Profiles (use --project <dir> to check against a project that has them).`);
+    lines.push(`All valid, and the Claude Code hook can run every notch. ${count === 1 ? "1 level needs" : `${count} levels need`} ${settingsText(result.needsSettings)}, which this machine does not have yet; that is a setup step here, not a problem in the Profiles (use --project <dir> to check against a project that has them).`);
   }
   return lines;
 }

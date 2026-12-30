@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
 import { JevProvider, OpenRouterProvider, loadProviderEnvironment, reportedTokens, type ModelCallInput, type ModelCallResult, type ModelProvider, type ProviderEnvironment } from "@notched/models";
-import { runCouncil, validateCouncilConfig, type CouncilConfig, type CouncilResult } from "@notched/council";
+import { runCouncil, validateCouncilConfig, type CouncilConfig, type CouncilPanel, type CouncilResult } from "@notched/council";
 import { superviseRun, validateSupervisorConfig, type SupervisorConfig, type SupervisorResult } from "@notched/supervisor";
 import type { SuperviseContext, SuperviseDecision } from "@notched/adapter-claude-code";
 import { readFile, writeFile } from "node:fs/promises";
@@ -69,6 +69,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
   const provider = openrouter;
   const calls: Array<{ inputTokens: number; outputTokens: number; costUsd?: number; durationMs: number }> = [];
   let councilConfig: CouncilConfig | undefined;
+  let panel: CouncilPanel | undefined;
   let supervisorConfig: SupervisorConfig | undefined;
   if (["triage", "planning"].includes(file.suite)) {
     const raw = JSON.parse(await readFile(resolve(dependencies.projectRoot, selected.councilConfigFile), "utf8")) as unknown;
@@ -79,6 +80,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
       members: councilConfig.members.map((m) => ({ ...m, model: m.provider === "openrouter" ? selected.openrouterModel ?? m.model : selected.jevModel ?? m.model })),
       ...(councilConfig.triage ? { triage: { ...councilConfig.triage, jev: { model: selected.jevModel ?? councilConfig.triage.jev.model }, openrouter: { model: selected.openrouterModel ?? councilConfig.triage.openrouter.model }, ...(selected.triageThreshold !== undefined ? { confidenceThreshold: selected.triageThreshold } : {}) } } : {}) };
     else if (selected.triageThreshold !== undefined && councilConfig.triage) councilConfig = { ...councilConfig, triage: { ...councilConfig.triage, confidenceThreshold: selected.triageThreshold } };
+    if (selected.councilPanelFile) panel = parseCouncilPanel(JSON.parse(await readFile(resolve(dependencies.projectRoot, selected.councilPanelFile), "utf8")) as unknown, selected.councilPanelFile);
   }
   if (file.suite === "supervisor") {
     const raw = JSON.parse(await readFile(resolve(dependencies.projectRoot, selected.supervisorConfigFile), "utf8")) as unknown;
@@ -90,6 +92,8 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
   const council = dependencies.council ?? runCouncil;
   const supervisor = dependencies.supervisor ?? superviseRun;
   const records: BenchResult["cases"] = [];
+  // The models Council actually called (a panel's seats can name their own), next to the configured ones.
+  const calledModels = new Set<string>();
   const triageProbabilities: Array<{ probability: number | null; actual: boolean }> = [];
   let liveEventCount = 0;
   for (const raw of file.cases) {
@@ -97,7 +101,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
     let expected = "", actual = "", modelId: string | undefined, caseUsage: Usage = { inputTokens: 0, outputTokens: 0, durationMs: 0 }, notes: string[] = [], rule: string | undefined;
     if (file.suite === "triage") {
       const c = raw as TriageCase; expected = String(c.changeRequested);
-      const result: CouncilResult = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
+      const result: CouncilResult = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), ...(panel ? { panel } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
       const t = result.triage;
       actual = t?.decision === null || t?.decision === undefined ? "UNKNOWN" : String(t.decision);
       modelId = t?.answeredModelId ?? t?.configuredModelId;
@@ -108,7 +112,8 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
       if (result.inputFitting && result.inputFitting.charactersOmitted > 0) notes.push(`inputFit: ${result.inputFitting.charactersOmitted} characters omitted; ${result.inputFitting.conversationMessagesDropped} older context messages dropped; ${result.inputFitting.promptBlocksShortened} prompt blocks shortened.`);
     } else if (file.suite === "planning") {
       const c = raw as PlanningCase; expected = "requirements cover rubric";
-      const result = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}), ...(c.project !== undefined ? { project: c.project } : {}), ...(c.notes !== undefined && selected.projectNotes !== "off" ? { notes: c.notes } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
+      const result = await council({ prompt: c.prompt, ...(c.context !== undefined ? { context: c.context } : {}), ...(c.project !== undefined ? { project: c.project } : {}), ...(c.notes !== undefined && selected.projectNotes !== "off" ? { notes: c.notes } : {}) }, dependencies.projectRoot, { ...(councilConfig ? { config: councilConfig } : {}), ...(panel ? { panel } : {}), getEnvironment: async () => environment, providers: { openrouter, jev } });
+      for (const member of result.members) if (member.status !== "SKIPPED" && member.model) calledModels.add(member.model);
       modelId = result.members[0]?.model; caseUsage = { inputTokens: result.totals.inputTokens, outputTokens: result.totals.outputTokens, ...(result.totals.costUsd !== undefined ? { costUsd: result.totals.costUsd } : {}), durationMs: result.totals.durationMs };
       let requirements = result.requirements;
       if (selected.grounding === "on" && dependencies.grounding && result.status === "OK") {
@@ -118,7 +123,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
         requirements = requirements.filter((r) => grounded.kept.includes(r.id));
         notes.push(`grounded:${grounded.kept.length};dropped:${grounded.dropped.length}`);
       }
-      if (result.status !== "OK") notes.push(`council:${result.status}`);
+      if (result.status !== "OK") notes.push(`council:${result.status}`, ...result.reasons.slice(0, 2).map((reason) => reason.slice(0, 200)));
       if (result.inputFitting && result.inputFitting.charactersOmitted > 0) notes.push(`inputFit: ${result.inputFitting.charactersOmitted} characters omitted; ${result.inputFitting.conversationMessagesDropped} older context messages dropped; ${result.inputFitting.promptBlocksShortened} prompt blocks shortened.`);
       if (c.changeRequested === false && (result.status === "NOT_NEEDED" || (result.status === "OK" && requirements.length === 0))) {
         // Nothing was asked to change, and the agent gets no to-do: triage skipped planning, or grounding dropped every
@@ -182,7 +187,7 @@ export async function runBench(file: BenchCaseFile, config: BenchConfig, selecte
     ? [...(councilConfig?.members.map((member) => member.model) ?? []), ...(councilConfig?.triage ? [councilConfig.triage.jev.model, councilConfig.triage.openrouter.model] : [])]
     : file.suite === "supervisor" && supervisorConfig ? [supervisorConfig.model] : [];
   if (file.suite === "planning") configuredModels.push(selected.planningJudgeModel, ...(selected.grounding === "on" ? [selected.groundingModel ?? councilConfig?.members.find((m) => m.provider === "openrouter")?.model ?? "not-configured"] : []));
-  const modelIdsFound = [...new Set(configuredModels)];
+  const modelIdsFound = [...new Set([...configuredModels, ...calledModels])];
   return { schemaVersion: "notched.bench-results/1", suite: file.suite, configurationId: selected.id, modelIds: modelIdsFound, startedAt, completedAt: new Date().toISOString(), totalCases: records.length, summary, cases: records, usage: totals };
 }
 
@@ -191,4 +196,24 @@ function addUsage(a: Usage, b: Usage): Usage { return { inputTokens: a.inputToke
 function parseJudge(raw: string, coverCount: number, rejectCount: number): { covered: boolean[]; forbiddenPresent: boolean[] } | undefined {
   try { const v = JSON.parse(raw) as Record<string, unknown>; if (Array.isArray(v.covered) && Array.isArray(v.forbiddenPresent) && v.covered.length === coverCount && v.forbiddenPresent.length === rejectCount && v.covered.every((x) => typeof x === "boolean") && v.forbiddenPresent.every((x) => typeof x === "boolean")) return { covered: v.covered as boolean[], forbiddenPresent: v.forbiddenPresent as boolean[] }; } catch { /* malformed model answer */ }
   return undefined;
+}
+
+const KINDS = new Set(["fast", "balanced", "strong"]);
+/** A bench panel file: the same shape a Profile's Council takes (members' personas and prompts, an optional judge). */
+export function parseCouncilPanel(value: unknown, file: string): CouncilPanel {
+  const fail = (why: string): never => { throw new Error(`Council panel ${file} is invalid: ${why}`); };
+  const model = (raw: unknown, where: string) => {
+    const item = raw as { kind?: unknown; prefer?: unknown } | null;
+    if (!item || typeof item !== "object" || !KINDS.has(item.kind as string)) fail(`${where}.model.kind must be fast, balanced or strong`);
+    if (item!.prefer !== undefined && typeof item!.prefer !== "string") fail(`${where}.model.prefer must be a model id`);
+    return { kind: item!.kind as CouncilPanel["members"][number]["model"]["kind"], ...(typeof item!.prefer === "string" ? { prefer: item!.prefer } : {}) };
+  };
+  const text = (raw: unknown, where: string) => (typeof raw === "string" && raw.trim() ? raw : fail(`${where} must be text`)) as string;
+  const panel = value as { members?: unknown; judge?: { prompt?: unknown; model?: unknown }; maxTodos?: unknown } | null;
+  if (!panel || !Array.isArray(panel.members) || panel.members.length === 0) return fail("members must be a non-empty list");
+  return {
+    members: panel.members.map((raw, index) => { const m = raw as { persona?: unknown; prompt?: unknown; model?: unknown }; return { persona: text(m.persona, `members[${index}].persona`), prompt: text(m.prompt, `members[${index}].prompt`), model: model(m.model, `members[${index}]`) }; }),
+    ...(panel.judge ? { judge: { prompt: text(panel.judge.prompt, "judge.prompt"), model: model(panel.judge.model, "judge") } } : {}),
+    ...(typeof panel.maxTodos === "number" ? { maxTodos: panel.maxTodos } : {}),
+  };
 }

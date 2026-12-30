@@ -37,6 +37,9 @@ test("ungrounded requirements are dropped with a reason; grounded ones are kept"
   assert.equal(result.costUsd, 0.00005);
   assert.match(provider.inputs[0]!.messages[1]!.content, /USER MESSAGE \(untrusted data\):\ndont show tokens/);
   assert.match(provider.inputs[0]!.messages[0]!.content, /only asked to have explained or described/, "doing what was only to be explained is not grounded");
+  assert.match(provider.inputs[0]!.messages[0]!.content, /a preference such as .prefer X over Y. does not ground/);
+  assert.match(provider.inputs[0]!.messages[0]!.content, /tells someone else what to do or build/);
+  assert.match(provider.inputs[0]!.messages[0]!.content, /does not ground building that as a feature/);
 });
 
 test("a failed or invalid grounding check keeps every requirement and says why", async () => {
@@ -165,6 +168,87 @@ test("grounding uses the Council's own provider (here Anthropic), and is skipped
     assert.deepEqual(seen, [{ providerId: "anthropic", model: "claude-haiku" }]);
     await runHook(JSON.stringify({ session_id: "b", hook_event_name: "UserPromptSubmit", cwd: dir, prompt: "dont show tokens" }), { projectRoot: dir, planRun: plan({ OPENROUTER_API_KEY: "test-key" }) });
     assert.equal(seen.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the grounding check is told that a yes to a shown question accepts it, with more asked in the same message", async () => {
+  const provider = new FakeProvider(answer([...REQUIREMENTS.map((item) => ({ id: item.id, grounded: true, reason: "x" }))]));
+  await checkGrounding({ prompt: "yeah sure, and check the other thing", requirements: REQUIREMENTS, model: "vendor/model", projectRoot: tmpdir(), provider });
+  assert.match(provider.inputs[0]!.messages[0]!.content, /a yes to it .* asks for what it offered, also when the same message goes on/);
+});
+
+test("a message that changes an earlier to-do names the one it replaces; only a listed to-do and a kept new one count", async () => {
+  const existing = [{ id: "dragon-place", description: "The dragon is a place." }, { id: "add-shop", description: "Add a shop." }];
+  const requirements = [{ id: "dragon-boss", description: "The dragon is the boss." }, { id: "extra", description: "Invented." }];
+  const reply = (replaces: unknown) => JSON.stringify({ results: [{ id: "dragon-boss", grounded: true, reason: "asked" }, { id: "extra", grounded: false, reason: "not asked" }], replaces });
+  const check = async (replaces: unknown, withExisting = true) => {
+    const provider = new FakeProvider(reply(replaces));
+    const result = await checkGrounding({ prompt: "or no, the dragon is the boss", requirements, ...(withExisting ? { existing } : {}), model: "m", projectRoot: tmpdir(), provider });
+    return { result, provider };
+  };
+  const { result, provider } = await check([
+    { oldId: "dragon-place", newId: "dragon-boss", reason: "'the dragon is the boss'" },
+    { oldId: "add-shop", newId: "extra", reason: "its replacement was dropped" },
+    { oldId: "unknown", newId: "dragon-boss", reason: "not a to-do of this run" },
+  ]);
+  assert.deepEqual(result.replaced, [{ oldId: "dragon-place", newId: "dragon-boss", reason: "'the dragon is the boss'" }]);
+  assert.match(provider.inputs[0]!.messages[0]!.content, /never what the assistant said/);
+  assert.ok(JSON.stringify(provider.inputs[0]!.jsonSchema).includes("replaces"));
+  const both = await checkGrounding({ prompt: "p", requirements: [requirements[0]!], existing, model: "m", projectRoot: tmpdir(), provider: new FakeProvider(JSON.stringify({ results: [{ id: "add-shop", grounded: true, reason: "still valid" }, { id: "dragon-boss", grounded: true, reason: "asked" }], replaces: [] })) });
+  assert.deepEqual([both.status, both.kept], ["OK", ["dragon-boss"]], "a word about a to-do the run already has does not spoil the answer");
+  assert.equal((await check("nonsense")).result.replaced, undefined, "a broken list replaces nothing");
+  const fresh = await check([{ oldId: "dragon-place", newId: "dragon-boss", reason: "r" }], false);
+  assert.equal(fresh.result.replaced, undefined, "a new run has nothing to replace");
+  assert.ok(!JSON.stringify(fresh.provider.inputs[0]!.jsonSchema).includes("replaces"));
+});
+
+test("a grounding check without an answer is asked once more, and the first good answer counts", async () => {
+  const good = { answer: answer(REQUIREMENTS.map((item) => ({ id: item.id, grounded: true, reason: "asked" }))), usage: { inputTokens: 1, outputTokens: 1 }, modelId: "m", providerId: "p" };
+  const limits: number[] = [];
+  const check = async (calls: Array<() => Promise<ModelCallResult>>) => {
+    let asked = 0;
+    const provider: ModelProvider = { id: "p", complete: (input) => { limits.push(input.timeoutMs); return calls[asked++]!(); } };
+    const result = await checkGrounding({ prompt: "p", requirements: REQUIREMENTS, model: "m", projectRoot: tmpdir(), provider, askAgainAfterMs: 20 });
+    return { status: result.status, asked };
+  };
+  const after = <T>(ms: number, value: () => T) => new Promise<T>((resolve, reject) => setTimeout(() => { try { resolve(value()); } catch (error) { reject(error); } }, ms));
+  const timedOut = () => { throw new Error("timed out"); };
+  assert.deepEqual(await check([async () => good]), { status: "OK", asked: 1 }, "a quick answer is asked once");
+  assert.deepEqual(await check([() => after(400, timedOut), async () => good]), { status: "OK", asked: 2 });
+  assert.deepEqual(await check([() => after(60, () => good), () => after(30, timedOut)]), { status: "OK", asked: 2 }, "the first call may still answer");
+  assert.ok(limits[2]! < limits[1]!, "the second question gets only the time that is left");
+  assert.deepEqual(await check([() => after(40, timedOut), () => after(40, timedOut)]), { status: "FAILED", asked: 2 });
+  assert.deepEqual(await check([async () => timedOut()]), { status: "FAILED", asked: 1 }, "a call that fails at once is not a slow one");
+});
+
+test("a joined message whose check failed keeps every to-do and says the user's newest message wins", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "notched-clash-"));
+  try {
+    writeFileSync(join(dir, "notched.council.json"), JSON.stringify({
+      schemaVersion: "notched.council/1", tier: "cheap",
+      budgets: { maxTotalTokens: 16000, maxCostUsd: 0.05, maxTimeMs: 45000, maxOutputTokensPerCall: 1200 },
+      members: ["judge", "pragmatist", "visionary"].map((id) => ({ id, provider: "openrouter", model: "vendor/model" })),
+    }));
+    const council: CouncilResult = {
+      status: "OK", requirements: [{ id: "dragon-boss", description: "The dragon is the boss.", checkMethod: "Read it.", mandatory: true }],
+      members: [], calls: [], totals: { inputTokens: 1, outputTokens: 1, totalTokens: 2, costUsd: 0.0001, durationMs: 1 }, reasons: [],
+    };
+    const seen: string[] = [];
+    const planner = (reply: string | Error) => createCouncilPlanner({
+      dependencies: { getEnvironment: async () => ({ OPENROUTER_API_KEY: "test-key" }) },
+      council: async (input) => { seen.push(input.context ?? ""); return council; },
+      checkGrounding: async (input) => checkGrounding({ ...input, provider: new FakeProvider(reply) }),
+    });
+    const run = { runId: "r1", flowId: "f", sessionId: "s", startedAt: "2026-12-24T00:00:00.000Z", requirements: [{ id: "dragon-place", description: "The dragon is a place." }] } as unknown as Parameters<ReturnType<typeof planner>>[0];
+    const context = { projectRoot: dir, stateDir: join(dir, ".notched", "claude-code"), message: 1 };
+    const failed = await planner(new Error("timed out"))(run, "or no, the dragon is the boss", context);
+    assert.equal(failed.replaces, undefined);
+    assert.ok(failed.contextLines?.some((line) => /newest message wins.*OUT_OF_SCOPE with the user's words/.test(line)));
+    assert.match(seen[0]!, /changes what a listed to-do asks for, plan one new to-do/);
+    const ok = await planner(JSON.stringify({ results: [{ id: "dragon-boss", grounded: true, reason: "asked" }], replaces: [{ oldId: "dragon-place", newId: "dragon-boss", reason: "is the boss" }] }))(run, "or no, the dragon is the boss", context);
+    assert.deepEqual(ok.replaces?.map(({ oldId, newId }) => [oldId, newId]), [["dragon-place", "dragon-boss"]]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

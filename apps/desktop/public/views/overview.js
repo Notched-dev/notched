@@ -15,11 +15,25 @@ const SHOWN_ITEMS = 8;
 export async function render(root, ctx) {
   const requested = ctx.query.get("period");
   const period = PERIODS.some((item) => item.id === requested) ? requested : "7d";
-  const [home, connections, approvals] = await Promise.all([get(`/api/home?period=${encodeURIComponent(period)}`), get("/api/connections").catch(() => null), get("/api/approvals").catch(() => null)]);
+  const address = `/api/home?period=${encodeURIComponent(period)}`;
+  let [home, connections, approvals] = await Promise.all([get(`${address}&quick=1`), get("/api/connections").catch(() => null), get("/api/approvals").catch(() => null)]);
   if (!ctx.isCurrent()) return;
   let asking;
   const draw = () => { root.innerHTML = toString(html`${waiting(approvals, asking)}${view(home, period, hookNote(connections), connections)}`); };
   draw();
+  // Shown from memory: read again now, and draw only when something changed.
+  if (home.remembered) {
+    void get(address).then((fresh) => {
+      const numbers = ({ remembered: _remembered, generatedAt: _generatedAt, windowStart: _windowStart, ...rest }) => JSON.stringify(rest);
+      if (!ctx.isCurrent() || numbers(fresh) === numbers(home)) return;
+      home = fresh;
+      draw();
+    }).catch((error) => {
+      if (!ctx.isCurrent()) return;
+      home = { ...home, notes: [`These are the last known numbers; they could not be refreshed (${error.message}).`, ...home.notes] };
+      draw();
+    });
+  }
   root.addEventListener("click", async (event) => {
     const decide = event.target.closest("[data-decide]");
     if (decide) {
@@ -91,7 +105,8 @@ function stats(home) {
   const right = feedback ? feedback.answered - feedback.wrong : 0;
   const spent = money(cost.userPaidUsd);
   const costNote = [
-    cost.callsWithoutCost > 0 ? `${plural(cost.callsWithoutCost, "model call")} did not report a cost.` : "",
+    cost.hostedCalls > 0 ? `Your own keys only: ${plural(cost.hostedCalls, "call")} on Notched Hosted ${cost.hostedCalls === 1 ? "is" : "are"} part of your plan.` : "",
+    cost.callsWithoutCost > 0 ? `${plural(cost.callsWithoutCost, "own-key call")} did not report a cost.` : "",
     cost.councilMedianSeconds !== null ? `Council takes ${cost.councilMedianSeconds} s per prompt (median of ${cost.councilRuns}).` : "",
   ].filter(Boolean).join(" ");
   return html`
@@ -102,8 +117,8 @@ function stats(home) {
         ? stat({ label: "Was Notched right?", value: `${right} of ${feedback.answered}`, note: feedback.wrong ? `marked right · ${feedback.wrong} marked wrong` : "marked right" })
         : stat({ label: "Was Notched right?", value: "No answers yet", quiet: true, note: "Mark blocks Right or Wrong in Runs." })}
       ${spent
-        ? stat({ label: "Spent on your key", value: spent, note: costNote || "Provider-reported cost of Notched's model calls." })
-        : stat({ label: "Spent on your key", value: "No cost reported", quiet: true, note: costNote || undefined })}
+        ? stat({ label: "Spent on your own keys", value: spent, note: costNote || "Provider-reported cost of Notched's model calls." })
+        : stat({ label: "Spent on your own keys", value: "No cost reported", quiet: true, note: costNote || undefined })}
     </div>`;
 }
 
@@ -221,7 +236,7 @@ function widthClass(count, total) {
 }
 
 function shortEdition(name) {
-  // "Bugfix: Proof First · General · Standard" reads as "Bugfix: Proof First · Standard" here; the sector says nothing new.
+  // "Bugfix: Proof First · General · Notch 2" reads as "Bugfix: Proof First · Notch 2" here; the sector says nothing new.
   const parts = String(name ?? "").split(" · ");
   return parts.length === 3 && parts[1] === "General" ? `${parts[0]} · ${parts[2]}` : String(name ?? "");
 }

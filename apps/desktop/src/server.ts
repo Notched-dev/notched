@@ -1,4 +1,7 @@
 import { approvalRoutes } from "./approvalsView.js";
+import { chickenRoutes } from "./chicken.js";
+import { powerRoutes } from "./power.js";
+import { mistakeRoutes } from "./mistakesView.js";
 import { projectNotesRoutes } from "./projectNotesView.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { CALLBACK_PATH, callbackPage, hostedAccountRoutes, hostedCallback } from "./hostedAccount.js";
@@ -55,6 +58,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg",
 };
 
 export interface NotchedServerSummary {
@@ -198,7 +202,7 @@ function parseFeedbackInput(value: unknown): FeedbackInput {
   const runId = record["runId"];
   if (typeof runId !== "string" || runId.length === 0) throw new HttpError(400, "runId is required.");
   const kind = record["kind"];
-  if (typeof kind !== "string" || !(FEEDBACK_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, "kind must be gate-block, live-block, live-nudge, or final-review.");
+  if (typeof kind !== "string" || !(FEEDBACK_KINDS as readonly string[]).includes(kind)) throw new HttpError(400, "kind must be gate-block, live-block, live-nudge, final-review, or asked-for.");
   const verdict = record["verdict"];
   if (typeof verdict !== "string" || !(FEEDBACK_VERDICTS as readonly string[]).includes(verdict)) throw new HttpError(400, "verdict must be right or wrong.");
   const note = record["note"];
@@ -219,7 +223,7 @@ function parseFeedbackInput(value: unknown): FeedbackInput {
   };
 }
 
-const SCREEN_ROUTES: ScreenRoutes[] = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes];
+const SCREEN_ROUTES: ScreenRoutes[] = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes, mistakeRoutes, chickenRoutes, powerRoutes];
 
 function screenHelpers(context: ServerContext): RouteHelpers {
   return {

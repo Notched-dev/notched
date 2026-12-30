@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { listLibrary, type LibraryEntry } from "@notched/profiles";
 import { pickEdition } from "../src/index.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 const repoRoot = resolve(process.cwd());
 const builtInDir = resolve(repoRoot, "packages/profiles/library");
@@ -17,7 +17,7 @@ function fixture(files: Record<string, string>): string {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, contents);
   }
-  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  initRepo(root);
   return root;
 }
 

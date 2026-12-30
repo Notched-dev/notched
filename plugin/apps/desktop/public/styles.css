@@ -83,6 +83,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px 18px; }
 .brand-mark { width: 28px; height: 28px; flex: none; display: block; }
 .brand strong { font: 650 15px/1.1 var(--font-display); letter-spacing: -0.01em; }
+/* The switch for Notched on this computer: blue is on; off is grey, with amber words. Green stays for PASS. */
+.power { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); cursor: pointer; text-align: left; }
+.power[hidden] { display: none; }
+.power:hover { border-color: var(--line-strong); }
+.power-track { flex: none; width: 38px; height: 22px; padding: 3px; border-radius: 11px; background: var(--ink-3); transition: background-color 160ms ease; }
+.power-knob { display: block; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 160ms ease; }
+.power[aria-checked="true"] .power-track { background: var(--accent); }
+.power[aria-checked="true"] .power-knob { transform: translateX(16px); }
+.power-text { font-weight: 600; white-space: nowrap; }
+.power[aria-checked="false"] { border-color: var(--unknown); }
+.power[aria-checked="false"] .power-text { color: var(--unknown); }
+@media (prefers-reduced-motion: reduce) { .power-track, .power-knob { transition: none; } }
 .nav { display: flex; flex-direction: column; gap: 2px; }
 .nav a {
   display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: var(--radius-sm);
@@ -266,6 +278,7 @@ details.fold summary { cursor: pointer; color: var(--ink-2); font-weight: 550; p
   .app { grid-template-columns: 1fr; }
   .rail { position: static; height: auto; flex-direction: row; align-items: center; overflow-x: auto; padding: 10px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
   .brand { padding: 0 8px 0 0; }
+  .power { margin: 0 8px 0 0; }
   .nav { flex-direction: row; }
   .rail-foot { display: none; }
   .view { padding: 20px 16px 48px; }

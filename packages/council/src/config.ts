@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { findConfigFile, readProfileSettings } from "@notched/home";
+import { readPlannerThinking } from "./thinking.js";
 import { isHostedKind, isProviderId, PROVIDER_IDS, PROVIDERS, type ProviderId } from "@notched/models";
 
 /** Notched Hosted picks the model itself: settings name a kind. */
@@ -19,6 +20,8 @@ export interface CouncilConfig {
   triage?: CouncilTriageConfig;
   /** Triage with any providers, tried in order (the other form of `triage` in the settings file). */
   triageModels?: CouncilTriageSettings;
+  /** This machine asks its planning members to think little (see thinking.ts). Never part of a settings file. */
+  thinking?: "low";
 }
 
 const MEMBERS = ["judge", "pragmatist", "visionary"] as const;
@@ -51,7 +54,7 @@ export async function loadCouncilConfig(projectRoot: string, options: { profileI
   }
   const parsed = validateCouncilConfig(value);
   if (!parsed.config) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${parsed.errors.join(" ")}`);
-  return parsed.config;
+  return (await readPlannerThinking()) === "low" ? { ...parsed.config, thinking: "low" } : parsed.config;
 }
 
 export function validateCouncilConfig(value: unknown): { config?: CouncilConfig; errors: string[] } {
@@ -127,7 +130,7 @@ export function councilTriageModels(config: CouncilConfig): CouncilTriageSetting
 
 /**
  * Which provider and model each kind a Profile can ask for means on this machine: `strong` is the configured judge,
- * `balanced` the first other member, `fast` the first triage model that can plan (not Jev, which only answers yes/no),
+ * `balanced` the first other member (a Profile panel's second balanced seat gets the second, see council.ts), `fast` the first triage model that can plan (not Jev, which only answers yes/no),
  * else `balanced`.
  */
 export function councilModelKinds(config: CouncilConfig): Record<"strong" | "balanced" | "fast", { provider: ProviderId; model: string }> {

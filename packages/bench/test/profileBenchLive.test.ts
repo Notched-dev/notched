@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readEditionChoice, type EditionChoice } from "@notched/profiles";
-import { loadProfileBenchEditions, runProfileBenchLive, type ProfileBenchEditionChoice, type ProfileBenchLiveOptions } from "../src/profileBenchLive.js";
+import { PLAIN_ARM, loadProfileBenchEditions, runProfileBenchLive, summarizeProfileBenchLive, type ProfileBenchEditionChoice, type ProfileBenchLiveOptions, type ProfileBenchLiveRun } from "../src/profileBenchLive.js";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const SCRATCH_PREFIX = "notched-profile-bench-live-";
@@ -422,5 +422,55 @@ describe("Profile bench live runner: preflight skips and spend limits", () => {
       assert.equal(existsSync(fixture.outputPath), false);
       assert.deepEqual(scratchDirs(), []);
     } finally { rmSync(join(founderClaude, "changed-by-agent.txt"), { force: true }); }
+  });
+});
+
+describe("Profile bench live runner: plain Claude Code as the comparison", () => {
+  it("runs plain Claude with no Notched hooks, files or preflight, on the same task, tools and budget", async () => {
+    const fixture = await makeFixture({ claude: { solve: true } });
+    const result = await runProfileBenchLive(fixture.options({ editions: ["plain", "standard"] }));
+    const plain = result.runs.find((run) => run.edition === "plain");
+    assert.ok(plain);
+    assert.equal(plain.status, "COMPLETED");
+    assert.equal(plain.hiddenOracle, "PASS");
+    assert.equal(plain.notched.followedEdition, false);
+    assert.equal(fixture.checks.length, 1, "only the Notched edition is preflighted");
+    const seen = fixture.observations("claude");
+    const alone = seen.find((item) => item.settings.hooks === undefined);
+    const withNotched = seen.find((item) => item.settings.hooks !== undefined);
+    assert.ok(alone && withNotched, "one run without hooks and one with them");
+    assert.deepEqual(alone.projectListing.filter((name: string) => name.includes("notched")), []);
+    assert.deepEqual(alone.settings.permissions, withNotched.settings.permissions);
+    const comparable = (args: string[]) => args.filter((_, index) => args[index - 1] !== "--settings");
+    assert.deepEqual(comparable(alone.args), comparable(withNotched.args), "same prompt, tools and budget");
+  });
+
+  it("does not use a plain run in which Notched was active", async () => {
+    const fixture = await makeFixture({ claude: { solve: true, events: [{ event: "PreToolUse", tool: "Edit", n: 1 }] } });
+    const result = await runProfileBenchLive(fixture.options({ editions: ["plain"] }));
+    assert.equal(result.runs[0]!.status, "ERROR");
+    assert.equal(result.runs[0]!.hiddenOracle, "UNKNOWN");
+    assert.match(result.runs[0]!.skipReason ?? "", /Notched ran during a plain run/);
+  });
+
+  it("compares an edition with plain only on runs that followed it, and only with three on each side", async () => {
+    const { choices } = await loadProfileBenchEditions(REPO);
+    const edition = choices.get("standard")!;
+    const usage = { calls: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, costUsd: 0.01, costStatus: "REPORTED" as const };
+    const run = (selector: string, hiddenOracle: "PASS" | "FAIL", followedEdition: boolean): ProfileBenchLiveRun => ({ taskId: TASK, edition: selector, profileId: "", version: "", editionId: "", intensityId: "", repetition: 1, status: "COMPLETED", hiddenOracle, wallTimeMs: 100, agent: { costUsd: 0.1, costStatus: "REPORTED" }, notched: { followedEdition, runCount: 1, gateVerdicts: [], receiptCount: 0, council: usage, supervisorModel: usage, interventions: [] } });
+    const plain = [run("plain", "PASS", false), run("plain", "FAIL", false), run("plain", "FAIL", false)];
+    const good = [1, 2, 3].map(() => run(edition.selector, "PASS", true));
+    const compare = (runs: ProfileBenchLiveRun[]) => (summarizeProfileBenchLive(runs, [PLAIN_ARM, edition], [TASK]).againstPlain as Array<Record<string, any>>)[0]!;
+
+    const full = compare([...plain, ...good]);
+    assert.equal(full.eligible, true);
+    assert.ok(Math.abs(full.passRateDifference - 2 / 3) < 1e-9);
+    assert.ok(Math.abs(full.notched.costUsd - 0.36) < 1e-9, "Notched's own model calls are part of its cost");
+
+    const notFollowed = compare([...plain, good[0]!, good[1]!, run(edition.selector, "PASS", false)]);
+    assert.equal(notFollowed.eligible, false);
+    assert.equal(notFollowed.passRateDifference, null);
+    assert.equal(notFollowed.notched.leftOut, 1);
+    assert.equal(summarizeProfileBenchLive(good, [edition], [TASK]).againstPlain, undefined);
   });
 });

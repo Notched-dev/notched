@@ -37,7 +37,8 @@ const TOPICS: Record<string, Topic> = {
     usage: "notes [--project <dir>]",
     paths: (_a, o) => [`/api/project-notes${o.project ? `?${new URLSearchParams({ project: o.project })}` : ""}`],
   },
-  library: { what: "The Profiles in the library, their strictness levels, and which is in use.", usage: "library", paths: () => ["/api/library"] },
+  mistakes: { what: "What agents said Notched got wrong on this computer, grouped by part.", usage: "mistakes", paths: () => ["/api/mistakes"] },
+  library: { what: "The Profiles in the library, their notches, and which is in use.", usage: "library", paths: () => ["/api/library"] },
   profile: {
     what: "One Profile's page: levels side by side, how a level works, what it needs here.",
     usage: "profile <profileId> <version> [level]",
@@ -61,7 +62,7 @@ const TOPICS: Record<string, Topic> = {
   screen: { what: "Opens Desktop's real window in capture mode and saves each screen: a PNG, its visible text, console errors.", usage: "screen [route ...] [--text], e.g. screen overview runs profile/core/1.1/strict", paths: () => [] },
 };
 
-const ALLOWED = new Set(["/api/home", "/api/receipts", "/api/receipts/one", "/api/live-runs", "/api/live-runs/run", "/api/library", "/api/profile", "/api/profile-settings", "/api/settings", "/api/settings/models", "/api/connections", "/api/health", "/api/project-notes"]);
+const ALLOWED = new Set(["/api/home", "/api/receipts", "/api/receipts/one", "/api/live-runs", "/api/live-runs/run", "/api/library", "/api/profile", "/api/profile-settings", "/api/settings", "/api/settings/models", "/api/connections", "/api/health", "/api/project-notes", "/api/mistakes"]);
 
 // ------------------------------------------------------------------ scrubbing
 

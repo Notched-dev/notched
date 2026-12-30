@@ -9,6 +9,8 @@ export interface ModelCallInput {
   maxOutputTokens: number;
   timeoutMs: number;
   signal?: AbortSignal;
+  /** Ask the model to think little before it answers. OpenRouter passes it on; other providers ignore it. */
+  thinking?: "low";
   /** Which Notched step is calling. Notched Hosted requires it (for its usage report); other providers ignore it. */
   purpose?: "triage" | "council-member" | "council-judge" | "supervisor-review" | "supervisor-look" | "evaluator";
   /**

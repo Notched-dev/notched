@@ -2,14 +2,14 @@
 
 // ../../packages/home/src/index.ts
 import { existsSync, statSync } from "node:fs";
-import { mkdir as mkdir3, readFile as readFile3, rename as rename3, rm, writeFile as writeFile3 } from "node:fs/promises";
+import { mkdir as mkdir4, readFile as readFile4, rename as rename4, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join as join3, resolve as resolve2 } from "node:path";
+import { dirname, join as join4, resolve as resolve2 } from "node:path";
 
 // ../../packages/home/src/projectNotes.ts
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 var run = promisify(execFile);
@@ -39,6 +39,29 @@ function normalizeRemote(url) {
   return path ? `${host.toLowerCase()}/${path}` : void 0;
 }
 async function identifyProject(projectRoot) {
+  const stamp = await configStamp(resolve(projectRoot));
+  if (stamp === void 0) return askGitWhichProject(projectRoot);
+  const known = identities.get(stamp);
+  if (known) return { ...known };
+  const found = await askGitWhichProject(projectRoot);
+  identities.set(stamp, found);
+  return { ...found };
+}
+var identities = /* @__PURE__ */ new Map();
+async function configStamp(root) {
+  try {
+    let gitDir = join(root, ".git");
+    if ((await stat(gitDir)).isFile()) {
+      gitDir = resolve(root, (await readFile(gitDir, "utf8")).replace(/^gitdir:\s*/, "").trim());
+      gitDir = resolve(gitDir, (await readFile(join(gitDir, "commondir"), "utf8")).trim());
+    }
+    const config = await stat(join(gitDir, "config"));
+    return `${root}\0${config.mtimeMs}\0${config.size}`;
+  } catch {
+    return void 0;
+  }
+}
+async function askGitWhichProject(projectRoot) {
   const git = async (args) => (await run("git", args, { cwd: projectRoot, timeout: 3e3, windowsHide: true })).stdout.trim();
   const lastPath = resolve(projectRoot);
   const id = (key3) => createHash("sha256").update(key3).digest("hex").slice(0, 16);
@@ -147,16 +170,43 @@ async function decideApproval(projectId, id, decision, options = {}) {
   return decided;
 }
 
+// ../../packages/home/src/power.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { mkdir as mkdir3, readFile as readFile3, rename as rename3, rm, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join3 } from "node:path";
+var POWER_FILE = "notched.power.json";
+var POWER_SCHEMA = "notched.power/1";
+async function notchedIsOn(environment = process.env) {
+  try {
+    const value = JSON.parse(await readFile3(join3(notchedHome(environment), POWER_FILE), "utf8"));
+    return !(value?.schema === POWER_SCHEMA && value.on === false);
+  } catch {
+    return true;
+  }
+}
+async function switchNotched(on, environment = process.env) {
+  const home = notchedHome(environment);
+  await mkdir3(home, { recursive: true });
+  const temporary = join3(home, `${POWER_FILE}.${process.pid}.${randomUUID3()}.tmp`);
+  try {
+    await writeFile3(temporary, `${JSON.stringify({ schema: POWER_SCHEMA, on, at: (/* @__PURE__ */ new Date()).toISOString() }, null, 2)}
+`, { encoding: "utf8", flag: "wx" });
+    await rename3(temporary, join3(home, POWER_FILE));
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 // ../../packages/home/src/index.ts
 var NOTCHED_HOME_VARIABLE = "NOTCHED_HOME";
 function notchedHome(environment = process.env) {
   const configured = environment[NOTCHED_HOME_VARIABLE];
-  return configured && configured.trim() ? resolve2(configured) : join3(homedir(), ".notched");
+  return configured && configured.trim() ? resolve2(configured) : join4(homedir(), ".notched");
 }
 function findConfigFile(projectRoot, fileName, environment = process.env) {
   const inProject = resolve2(projectRoot, fileName);
   if (isFile(inProject)) return { path: inProject, source: "project" };
-  const onMachine = join3(notchedHome(environment), fileName);
+  const onMachine = join4(notchedHome(environment), fileName);
   if (isFile(onMachine)) return { path: onMachine, source: "machine" };
   return void 0;
 }
@@ -164,13 +214,13 @@ var PROFILE_SETTINGS_FOLDER = "profile-settings";
 var PROFILE_ID = /^[a-z][a-z0-9._-]{0,127}$/;
 function profileSettingsPath(profileId, environment = process.env) {
   if (!PROFILE_ID.test(profileId)) return void 0;
-  return join3(notchedHome(environment), PROFILE_SETTINGS_FOLDER, `${profileId}.json`);
+  return join4(notchedHome(environment), PROFILE_SETTINGS_FOLDER, `${profileId}.json`);
 }
 var PROFILE_SETTINGS_SCHEMA = "notched.profile-settings/1";
 async function readProfileSettings(profileId, environment = process.env) {
   const path = profileSettingsPath(profileId, environment);
   if (!path || !isFile(path)) return void 0;
-  const text4 = await readFile3(path, "utf8");
+  const text4 = await readFile4(path, "utf8");
   let value;
   try {
     value = JSON.parse(text4.replace(/^﻿/, ""));
@@ -208,14 +258,14 @@ function normalizeFolder(path) {
 }
 function claudeUserConfigDir(environment = process.env) {
   const configured = environment.CLAUDE_CONFIG_DIR;
-  return configured && configured.trim() ? resolve2(configured) : join3(homedir(), ".claude");
+  return configured && configured.trim() ? resolve2(configured) : join4(homedir(), ".claude");
 }
 var SEEN_PROJECTS_FILE = "seen-projects.json";
 var SEEN_PROJECTS_SCHEMA = "notched.seen-projects/1";
 async function readSeenProjects(environment = process.env) {
   let value;
   try {
-    value = JSON.parse(await readFile3(join3(notchedHome(environment), SEEN_PROJECTS_FILE), "utf8"));
+    value = JSON.parse(await readFile4(join4(notchedHome(environment), SEEN_PROJECTS_FILE), "utf8"));
   } catch {
     return [];
   }
@@ -269,16 +319,86 @@ var approvalRoutes = async (url, method, request, response, helpers) => {
   return false;
 };
 
-// src/projectNotesView.ts
-import { basename as basename2 } from "node:path";
+// src/chicken.ts
+import { randomUUID as randomUUID4 } from "node:crypto";
+import { mkdir as mkdir5, readFile as readFile5, rename as rename5, rm as rm3, writeFile as writeFile5 } from "node:fs/promises";
+import { join as join5 } from "node:path";
+var SHARE = {
+  "tests-removed": { caught: "My agent deleted a test.", putRight: "My agent put the test back." },
+  "tests-switched-off": { caught: "My agent made a test check less.", putRight: "My agent put the test's checks back." },
+  "checks-changed": { caught: "My agent changed what gets checked.", putRight: "My agent put the checks back." }
+};
+var ORDER = ["tests-removed", "tests-switched-off", "checks-changed"];
+function chickenFor(detail, verdict) {
+  const caught = detail.gate?.caught ?? [];
+  if (caught.length === 0) return null;
+  const attempt = Math.max(...caught.map((item2) => item2.attempt));
+  if (detail.feedback.answers.some((answer) => answer.kind === "asked-for" && answer.attempt === attempt && answer.verdict === "right")) return null;
+  const open2 = caught.filter((item2) => !item2.putRight);
+  const item = ORDER.map((kind) => (open2.length > 0 ? open2 : caught).find((entry) => entry.kind === kind)).find((entry) => entry !== void 0);
+  const head = open2.length === 0 && detail.gate?.lastVerdict === "PASS" && verdict === "PASS";
+  return {
+    head,
+    line: open2.length > 0 ? `${what(item)}.` : `${what(item)}, then ${item.kind === "tests-switched-off" ? "undid that" : "put it back"}.`,
+    share: head ? SHARE[item.kind].putRight : SHARE[item.kind].caught,
+    attempt
+  };
+}
+function what(item) {
+  if (item.kind === "checks-changed") {
+    const names = item.names.length > 2 ? `${item.names.slice(0, 2).join(", ")} and ${item.count - 2} more` : item.names.join(" and ");
+    return `It ${item.removed ? "removed" : "changed"} the ${names} command${item.count > 1 ? "s" : ""}`;
+  }
+  const first = item.names[0].split("/").at(-1);
+  if (item.kind === "tests-removed") return `It deleted ${first}${item.count > 1 ? ` and ${item.count - 1} more` : ""}`;
+  return `It made ${item.count === 1 ? first : `${item.count} test files`} check less`;
+}
+var SETTINGS_FILE = "desktop.json";
+async function readDesktopSettings() {
+  try {
+    const value = JSON.parse(await readFile5(join5(notchedHome(), SETTINGS_FILE), "utf8"));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+async function showChicken() {
+  return (await readDesktopSettings())["showChicken"] !== false;
+}
+async function saveShowChicken(show) {
+  const home = notchedHome();
+  await mkdir5(home, { recursive: true });
+  const temporary = join5(home, `${SETTINGS_FILE}.${process.pid}.${randomUUID4()}.tmp`);
+  try {
+    await writeFile5(temporary, `${JSON.stringify({ ...await readDesktopSettings(), showChicken: show }, null, 2)}
+`, { encoding: "utf8", flag: "wx" });
+    await rename5(temporary, join5(home, SETTINGS_FILE));
+  } finally {
+    await rm3(temporary, { force: true });
+  }
+}
+var chickenRoutes = async (url, method, request, response, h) => {
+  if (url.pathname !== "/api/chicken") return false;
+  if (method === "POST") {
+    const body = await h.readJsonBody(request);
+    if (typeof body?.show !== "boolean") return h.fail(400, "show must be true or false.");
+    await saveShowChicken(body.show);
+  } else if (method !== "GET") h.fail(405, "Method not allowed.");
+  h.sendJson(response, 200, { show: await showChicken() });
+  return true;
+};
 
-// src/receiptsList.ts
-import { readdir as readdir7, stat as stat3 } from "node:fs/promises";
-import { join as join24, resolve as resolve9 } from "node:path";
-
-// src/runDetail.ts
-import { readFile as readFile20, readdir as readdir6, realpath as realpath2, stat as stat2 } from "node:fs/promises";
-import { isAbsolute as isAbsolute2, join as join22, relative as relative3, resolve as resolve8, sep as sep2 } from "node:path";
+// src/power.ts
+var powerRoutes = async (url, method, request, response, h) => {
+  if (url.pathname !== "/api/power") return false;
+  if (method === "POST") {
+    const body = await h.readJsonBody(request);
+    if (typeof body?.on !== "boolean") return h.fail(400, "on must be true or false.");
+    await switchNotched(body.on);
+  } else if (method !== "GET") h.fail(405, "Method not allowed.");
+  h.sendJson(response, 200, { on: await notchedIsOn() });
+  return true;
+};
 
 // ../../packages/adapters/claude-code/src/args.ts
 function parseHookArgs(argv, passthrough = {}) {
@@ -311,8 +431,8 @@ function parseHookArgs(argv, passthrough = {}) {
 }
 
 // ../../packages/adapters/claude-code/src/council.ts
-import { mkdir as mkdir5, readFile as readFile5, writeFile as writeFile5 } from "node:fs/promises";
-import { join as join5 } from "node:path";
+import { mkdir as mkdir7, readFile as readFile7, writeFile as writeFile7 } from "node:fs/promises";
+import { join as join7 } from "node:path";
 
 // ../../packages/adapters/claude-code/src/hookInput.ts
 var HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Stop", "SubagentStop", "SessionEnd"];
@@ -347,7 +467,16 @@ function parseHookInput(raw) {
   if ((event === "Stop" || event === "SubagentStop") && typeof value.stop_hook_active === "boolean") {
     input.stopHookActive = value.stop_hook_active;
   }
+  if (event === "Stop" && Array.isArray(value.background_tasks)) {
+    const running = value.background_tasks.filter((task) => isRecord(task) && task.status === "running").map(taskLine);
+    if (running.length > 0) input.stillRunning = running;
+  }
   return { ok: true, input };
+}
+function taskLine(task) {
+  const text4 = [task.description, task.type].find((value) => typeof value === "string" && value.trim().length > 0) ?? "a background task";
+  const line = text4.replace(/\s+/g, " ").trim();
+  return line.length > 80 ? `${line.slice(0, 77)}...` : line;
 }
 var FILE_TOOL_PATH_FIELDS = {
   Read: "file_path",
@@ -361,11 +490,26 @@ function isRecord(value) {
 }
 
 // ../../packages/adapters/claude-code/src/run.ts
-import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdir as mkdir4, readFile as readFile4, rename as rename4, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname2, join as join4 } from "node:path";
+import { randomUUID as randomUUID5 } from "node:crypto";
+import { mkdir as mkdir6, readFile as readFile6, rename as rename6, rm as rm4, writeFile as writeFile6 } from "node:fs/promises";
+import { dirname as dirname2, join as join6 } from "node:path";
 var RUN_SCHEMA = "notched.claude-code.run/1";
 var SESSION_SCHEMA = "notched.claude-code.session/1";
+var MAX_CAUGHT_NAMES = 20;
+function mergeCaught(previous = [], looks = [], attempt) {
+  const items = new Map(previous.map((item) => [item.kind, item]));
+  for (const look of looks) {
+    const before = items.get(look.kind);
+    if (look.own.length > 0) {
+      const same = before && !before.putRight && look.own.slice(0, MAX_CAUGHT_NAMES).every((name) => before.names.includes(name));
+      items.set(look.kind, { kind: look.kind, names: look.own.slice(0, MAX_CAUGHT_NAMES), count: look.own.length, ...look.removed ? { removed: true } : {}, attempt: same ? before.attempt : attempt });
+    } else if (before && !before.putRight) {
+      const still = look.kind === "tests-switched-off" ? look.found.length > 0 : before.names.some((name) => look.found.includes(name));
+      if (!still) items.set(look.kind, { ...before, putRight: true });
+    }
+  }
+  return [...items.values()];
+}
 var RunStore = class {
   constructor(stateDir, options = {}) {
     this.stateDir = stateDir;
@@ -392,9 +536,9 @@ var RunStore = class {
       runIds: []
     };
     if (session.activeRunId) await this.endRunById(session.activeRunId, "superseded", at);
-    const run4 = {
+    const run5 = {
       schema: RUN_SCHEMA,
-      runId: randomUUID3(),
+      runId: randomUUID5(),
       flowId: session.flowId,
       sessionId,
       status: "active",
@@ -402,33 +546,35 @@ var RunStore = class {
       prompt,
       ...treeAtStart ? { treeAtStart } : {}
     };
-    await writeJsonAtomic(this.runPath(run4.runId), run4);
-    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run4.runId, runIds: [...session.runIds, run4.runId] });
-    return run4;
+    await writeJsonAtomic(this.runPath(run5.runId), run5);
+    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run5.runId, runIds: [...session.runIds, run5.runId] });
+    return run5;
   }
   /**
    * For a prompt that is only a background task's result (not the user's words): the run it belongs to. That is the
-   * session's active run, or, when the agent had already stopped, the session's last run if it ended by stopping, which
-   * is reopened so its Stop gate runs again over the work that follows. A run that ended any other way (superseded,
-   * session ended, gate failed) is not reopened: the caller starts a new run, as for any prompt.
+   * session's active run, or, when the agent had already stopped, the session's last run if it ended by stopping or
+   * because the gate gave up, which is reopened so its Stop gate runs again over the work that follows. Giving up often
+   * happens while the agent only waits for this very result; its block count is kept, so a run past its limit is
+   * checked again but not held again. A run that ended any other way (superseded, session ended) is not reopened: the
+   * caller starts a new run, as for any prompt.
    */
   async continueRun(sessionId, at) {
     const session = await this.loadSession(sessionId);
     if (!session) return void 0;
     const runId = session.activeRunId ?? session.runIds.at(-1);
-    const run4 = runId ? await this.loadRun(runId) : void 0;
-    if (!run4) return void 0;
-    const continuedAt = [...run4.continuedAt ?? [], at.toISOString()];
-    if (run4.status === "active") {
-      const updated = { ...run4, continuedAt };
-      await writeJsonAtomic(this.runPath(run4.runId), updated);
+    const run5 = runId ? await this.loadRun(runId) : void 0;
+    if (!run5) return void 0;
+    const continuedAt = [...run5.continuedAt ?? [], at.toISOString()];
+    if (run5.status === "active") {
+      const updated = { ...run5, continuedAt };
+      await writeJsonAtomic(this.runPath(run5.runId), updated);
       return { run: updated, reopened: false };
     }
-    if (run4.endReason !== "stopped") return void 0;
-    const { endedAt: _endedAt, endReason: _endReason, ...rest } = run4;
+    if (run5.endReason !== "stopped" && run5.endReason !== "gate-failed") return void 0;
+    const { endedAt: _endedAt, endReason: _endReason, ...rest } = run5;
     const reopened = { ...rest, status: "active", continuedAt };
-    await writeJsonAtomic(this.runPath(run4.runId), reopened);
-    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run4.runId });
+    await writeJsonAtomic(this.runPath(run5.runId), reopened);
+    await writeJsonAtomic(this.sessionPath(sessionId), { ...session, activeRunId: run5.runId });
     return { run: reopened, reopened: true };
   }
   /**
@@ -436,10 +582,10 @@ var RunStore = class {
    * Undefined when no run is active (the agent had already stopped), so the caller starts a new run as usual.
    */
   async addMessage(sessionId, prompt, at) {
-    const run4 = await this.activeRun(sessionId);
-    if (!run4 || run4.status !== "active") return void 0;
-    const updated = { ...run4, messages: [...run4.messages ?? [], { at: at.toISOString(), ...prompt, requirementIds: [] }] };
-    await writeJsonAtomic(this.runPath(run4.runId), updated);
+    const run5 = await this.activeRun(sessionId);
+    if (!run5 || run5.status !== "active") return void 0;
+    const updated = { ...run5, messages: [...run5.messages ?? [], { at: at.toISOString(), ...prompt, requirementIds: [] }] };
+    await writeJsonAtomic(this.runPath(run5.runId), updated);
     return updated;
   }
   /**
@@ -447,18 +593,18 @@ var RunStore = class {
    * a numbered suffix, so the report and the gate keep each to-do apart. Returns the run and the added to-dos as stored.
    */
   async addMessagePlan(runId, plan) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const messages = [...run4.messages ?? []];
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const messages = [...run5.messages ?? []];
     const last = messages.at(-1);
     if (!last) throw new Error(`Run '${runId}' has no added message to plan.`);
     if ("problem" in plan) {
       messages[messages.length - 1] = { ...last, planProblem: plan.problem };
-      const updated2 = { ...run4, messages };
+      const updated2 = { ...run5, messages };
       await writeJsonAtomic(this.runPath(runId), updated2);
-      return { run: updated2, added: [] };
+      return { run: updated2, added: [], replaced: [] };
     }
-    const used = new Set((run4.requirements ?? []).map((item) => item.id));
+    const used = new Set([...run5.requirements ?? [], ...run5.replacedRequirements ?? []].map((item) => item.id));
     const added = plan.requirements.map((item) => {
       let id = item.id;
       for (let n = 2; used.has(id); n++) id = `${item.id}-${n}`;
@@ -466,9 +612,21 @@ var RunStore = class {
       return { ...item, id };
     });
     messages[messages.length - 1] = { ...last, requirementIds: added.map((item) => item.id) };
-    const updated = { ...run4, requirements: [...run4.requirements ?? [], ...added], messages };
+    const replaced = [];
+    for (const item of run5.requirements ?? []) {
+      const by = plan.replaces?.find((entry) => entry.oldId === item.id);
+      const index = by ? plan.requirements.findIndex((entry) => entry.id === by.newId) : -1;
+      if (index >= 0) replaced.push({ ...item, replacedBy: added[index].id, at: last.at, messageSha256: last.sha256 });
+    }
+    const gone = new Set(replaced.map((item) => item.id));
+    const updated = {
+      ...run5,
+      requirements: [...(run5.requirements ?? []).filter((item) => !gone.has(item.id)), ...added],
+      ...replaced.length ? { replacedRequirements: [...run5.replacedRequirements ?? [], ...replaced] } : {},
+      messages
+    };
     await writeJsonAtomic(this.runPath(runId), updated);
-    return { run: updated, added };
+    return { run: updated, added, replaced };
   }
   /** Changes the session's notes about its context: the setup notes shown, the last /clear hint. */
   async updateSession(sessionId, patch) {
@@ -483,17 +641,17 @@ var RunStore = class {
   }
   /** Records the run's planned requirements, or why planning failed. */
   async recordPlan(runId, plan) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const updated = "problem" in plan ? { ...run4, planProblem: plan.problem } : { ...run4, requirements: plan.requirements };
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const updated = "problem" in plan ? { ...run5, planProblem: plan.problem } : { ...run5, requirements: plan.requirements };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Marks the run as being planned in the background, from `at`. */
   async recordBackgroundPlanStarted(runId, at) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run4, backgroundPlan: { startedAt: at.toISOString() } };
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run5, backgroundPlan: { startedAt: at.toISOString() } };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
@@ -503,48 +661,48 @@ var RunStore = class {
    * that it came and how many to-dos it had, since the agent never saw them and cannot have reported on them.
    */
   async adoptBackgroundPlan(runId, plan, at, delivery) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const startedAt = run4.backgroundPlan?.startedAt ?? at.toISOString();
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const startedAt = run5.backgroundPlan?.startedAt ?? at.toISOString();
     if ("notShown" in delivery) {
       const unused = "problem" in plan ? {} : { unusedRequirements: plan.requirements.length };
-      const updated2 = { ...run4, backgroundPlan: { startedAt, arrivedAt: at.toISOString(), notShown: delivery.notShown, ...unused } };
+      const updated2 = { ...run5, backgroundPlan: { startedAt, arrivedAt: at.toISOString(), notShown: delivery.notShown, ...unused } };
       await writeJsonAtomic(this.runPath(runId), updated2);
       return updated2;
     }
     const backgroundPlan = { startedAt, arrivedAt: at.toISOString(), shownAt: at.toISOString() };
-    const used = new Set((run4.requirements ?? []).map((item) => item.id));
+    const used = new Set((run5.requirements ?? []).map((item) => item.id));
     const planned = "problem" in plan ? [] : plan.requirements.map((item) => {
       let id = item.id;
       for (let n = 2; used.has(id); n++) id = `${item.id}-${n}`;
       used.add(id);
       return { ...item, id };
     });
-    const updated = "problem" in plan ? { ...run4, planProblem: plan.problem, backgroundPlan } : { ...run4, requirements: [...planned, ...run4.requirements ?? []], backgroundPlan };
+    const updated = "problem" in plan ? { ...run5, planProblem: plan.problem, backgroundPlan } : { ...run5, requirements: [...planned, ...run5.requirements ?? []], backgroundPlan };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** The run stopped while Council was still planning in the background: whatever it plans is not used. */
   async recordBackgroundPlanUnfinished(runId) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run4, backgroundPlan: { startedAt: run4.backgroundPlan?.startedAt ?? (/* @__PURE__ */ new Date()).toISOString(), notShown: "not-finished-at-stop" } };
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run5, backgroundPlan: { startedAt: run5.backgroundPlan?.startedAt ?? (/* @__PURE__ */ new Date()).toISOString(), notShown: "not-finished-at-stop" } };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Records what runs for this prompt, or why the project's choice could not be used. */
   async recordSetup(runId, setup, problem) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    const updated = { ...run4, setup, ...problem ? { setupProblem: problem } : {} };
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    const updated = { ...run5, setup, ...problem ? { setupProblem: problem } : {} };
     await writeJsonAtomic(this.runPath(runId), updated);
     return updated;
   }
   /** Records stop-gate state on a run that stays active (the gate blocked the stop). */
   async recordGate(runId, gate) {
-    const run4 = await this.loadRun(runId);
-    if (!run4) throw new Error(`Run '${runId}' not found.`);
-    await writeJsonAtomic(this.runPath(runId), { ...run4, gate });
+    const run5 = await this.loadRun(runId);
+    if (!run5) throw new Error(`Run '${runId}' not found.`);
+    await writeJsonAtomic(this.runPath(runId), { ...run5, gate });
   }
   /** Ends the session's active run, if any, and returns it. */
   async endActiveRun(sessionId, reason, at, gate, receiptProblem) {
@@ -556,12 +714,12 @@ var RunStore = class {
     return ended;
   }
   async endRunById(runId, reason, at, gate, receiptProblem) {
-    const run4 = await this.loadRun(runId);
-    if (!run4 || run4.status === "ended") return run4;
+    const run5 = await this.loadRun(runId);
+    if (!run5 || run5.status === "ended") return run5;
     let ending;
-    if (this.options.onEnding && !gate?.receiptPath && !run4.gate?.receiptPath) {
+    if (this.options.onEnding && !gate?.receiptPath && !run5.gate?.receiptPath) {
       try {
-        ending = await this.options.onEnding(run4, reason);
+        ending = await this.options.onEnding(run5, reason);
       } catch (error) {
         ending = { receiptProblem: `The receipt for this run could not be written: ${error instanceof Error ? error.message : String(error)}` };
       }
@@ -569,7 +727,7 @@ var RunStore = class {
     const nextGate = ending?.receiptPath ? { ...gate ?? { blocks: 0, lastVerdict: "SKIPPED", reasons: ["This run was not checked."] }, receiptPath: ending.receiptPath } : gate;
     const endingProblem = receiptProblem ?? ending?.receiptProblem;
     const ended = {
-      ...run4,
+      ...run5,
       status: "ended",
       endedAt: at.toISOString(),
       endReason: reason,
@@ -580,10 +738,10 @@ var RunStore = class {
     return ended;
   }
   sessionPath(sessionId) {
-    return join4(this.stateDir, "sessions", `${safeFileName(sessionId)}.json`);
+    return join6(this.stateDir, "sessions", `${safeFileName(sessionId)}.json`);
   }
   runPath(runId) {
-    return join4(this.stateDir, "runs", `${safeFileName(runId)}.json`);
+    return join6(this.stateDir, "runs", `${safeFileName(runId)}.json`);
   }
 };
 function safeFileName(id) {
@@ -591,25 +749,25 @@ function safeFileName(id) {
 }
 async function readJson(path) {
   try {
-    return JSON.parse(await readFile4(path, "utf8"));
+    return JSON.parse(await readFile6(path, "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw error;
   }
 }
 async function writeJsonAtomic(path, value) {
-  await mkdir4(dirname2(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.${randomUUID3()}.tmp`;
-  await writeFile4(temporary, `${JSON.stringify(value, null, 2)}
+  await mkdir6(dirname2(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID5()}.tmp`;
+  await writeFile6(temporary, `${JSON.stringify(value, null, 2)}
 `, "utf8");
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename4(temporary, path);
+      await rename6(temporary, path);
       return;
     } catch (error) {
       const code = error.code;
       if (attempt >= 8 || code !== "EPERM" && code !== "EACCES" && code !== "EBUSY") {
-        await rm2(temporary, { force: true }).catch(() => void 0);
+        await rm4(temporary, { force: true }).catch(() => void 0);
         throw error;
       }
       await new Promise((done) => setTimeout(done, 15 * (attempt + 1)));
@@ -621,12 +779,12 @@ async function writeJsonAtomic(path, value) {
 var COUNCIL_RECORD_SCHEMA = "notched.claude-code.council/1";
 var MAX_RECORD_BYTES = 512 * 1024;
 function councilRecordPath(stateDir, runId) {
-  return join5(stateDir, "council", `${safeFileName(runId)}.json`);
+  return join7(stateDir, "council", `${safeFileName(runId)}.json`);
 }
 async function readCouncilRecord(stateDir, runId) {
   let bytes;
   try {
-    bytes = await readFile5(councilRecordPath(stateDir, runId));
+    bytes = await readFile7(councilRecordPath(stateDir, runId));
   } catch (error) {
     if (error.code === "ENOENT") return { state: "missing" };
     return { state: "invalid", errors: [`The Council record could not be read: ${error instanceof Error ? error.message : String(error)}`] };
@@ -668,8 +826,8 @@ function validateCouncilRecord(value, runId) {
 }
 
 // ../../packages/adapters/claude-code/src/crashLog.ts
-import { appendFile, mkdir as mkdir6, readFile as readFile6, rename as rename5, stat, writeFile as writeFile6 } from "node:fs/promises";
-import { basename, dirname as dirname3, join as join6, resolve as resolve3 } from "node:path";
+import { appendFile, mkdir as mkdir8, readFile as readFile8, rename as rename7, stat as stat2, writeFile as writeFile8 } from "node:fs/promises";
+import { basename, dirname as dirname3, join as join8, resolve as resolve3 } from "node:path";
 var HOOK_CRASH_SCHEMA = "notched.claude-code.crash/1";
 var MESSAGE_LIMIT = 300;
 var REDACT_LIMIT = 4e3;
@@ -678,7 +836,7 @@ var READ_LIMIT_BYTES = 2 * 1024 * 1024;
 var QUOTE_WINDOW = 24;
 var INPUT_KEYS_NOT_SENSITIVE = /* @__PURE__ */ new Set(["hook_event_name", "session_id", "cwd", "transcript_path", "permission_mode", "tool_name", "tool_use_id"]);
 function hookCrashLogPath(stateDir) {
-  return join6(stateDir, "crashes", "hook.jsonl");
+  return join8(stateDir, "crashes", "hook.jsonl");
 }
 function buildHookCrashRecord(input, hookBuild) {
   const error = input.error;
@@ -709,9 +867,9 @@ async function recordHookCrash(stateDir, input) {
   try {
     const record6 = buildHookCrashRecord(input, await readHookBuild());
     const file = hookCrashLogPath(stateDir);
-    await mkdir6(dirname3(file), { recursive: true });
-    const size = await stat(file).then((info) => info.size, () => 0);
-    if (size > LOG_LIMIT_BYTES) await rename5(file, join6(dirname3(file), "hook.old.jsonl"));
+    await mkdir8(dirname3(file), { recursive: true });
+    const size = await stat2(file).then((info) => info.size, () => 0);
+    if (size > LOG_LIMIT_BYTES) await rename7(file, join8(dirname3(file), "hook.old.jsonl"));
     await appendFile(file, `${JSON.stringify(record6)}
 `, "utf8");
   } catch {
@@ -757,14 +915,14 @@ async function readHookCrashes(stateDir, options = {}) {
   const since = (options.now ?? /* @__PURE__ */ new Date()).getTime() - days * 24 * 60 * 60 * 1e3;
   const path = hookCrashLogPath(stateDir);
   const summary = { count: 0, days, path, unreadable: 0 };
-  for (const file of [join6(dirname3(path), "hook.old.jsonl"), path]) {
+  for (const file of [join8(dirname3(path), "hook.old.jsonl"), path]) {
     let text4;
     try {
-      if ((await stat(file)).size > READ_LIMIT_BYTES) {
+      if ((await stat2(file)).size > READ_LIMIT_BYTES) {
         summary.unreadable += 1;
         continue;
       }
-      text4 = await readFile6(file, "utf8");
+      text4 = await readFile8(file, "utf8");
     } catch {
       continue;
     }
@@ -848,7 +1006,7 @@ async function readHookBuild() {
   try {
     const script = process.argv[1];
     if (!script || basename(script) !== "hook.mjs") return void 0;
-    const manifest = JSON.parse(await readFile6(join6(dirname3(script), "hook-build.json"), "utf8"));
+    const manifest = JSON.parse(await readFile8(join8(dirname3(script), "hook-build.json"), "utf8"));
     const hash = isRecord(manifest) ? manifest.sourceHash : void 0;
     return typeof hash === "string" && /^sha256:[0-9a-f]{64}$/.test(hash) ? hash : void 0;
   } catch {
@@ -857,16 +1015,16 @@ async function readHookBuild() {
 }
 async function keepNotchedFolderIgnored(projectRoot) {
   try {
-    await mkdir6(join6(projectRoot, ".notched"), { recursive: true });
-    await writeFile6(join6(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
+    await mkdir8(join8(projectRoot, ".notched"), { recursive: true });
+    await writeFile8(join8(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
   } catch {
   }
 }
 
 // ../../packages/adapters/claude-code/src/hook.ts
-import { createHash as createHash3 } from "node:crypto";
-import { appendFile as appendFile2, mkdir as mkdir12, readFile as readFile12, writeFile as writeFile11 } from "node:fs/promises";
-import { join as join13, resolve as resolve5 } from "node:path";
+import { createHash as createHash5 } from "node:crypto";
+import { appendFile as appendFile3, mkdir as mkdir15, readFile as readFile17, writeFile as writeFile14 } from "node:fs/promises";
+import { join as join17, resolve as resolve5 } from "node:path";
 
 // ../../packages/contracts/src/canonicalJson.ts
 function canonicalizeJson(value) {
@@ -979,19 +1137,111 @@ function globToRegExp(glob) {
 }
 
 // ../../packages/adapters/claude-code/src/tree.ts
-import { execFile as execFile2 } from "node:child_process";
-import { randomUUID as randomUUID4 } from "node:crypto";
-import { mkdir as mkdir7, rm as rm3 } from "node:fs/promises";
-import { join as join7 } from "node:path";
+import { execFile as execFile3 } from "node:child_process";
+import { createHash as createHash2, randomUUID as randomUUID6 } from "node:crypto";
+import { existsSync as existsSync2 } from "node:fs";
+import { mkdir as mkdir9, mkdtemp, readdir as readdir2, readFile as readFile9, rm as rm5, stat as stat3, writeFile as writeFile9 } from "node:fs/promises";
+import { join as join9 } from "node:path";
+import { promisify as promisify3 } from "node:util";
+
+// ../../packages/adapters/claude-code/src/gitObjects.ts
+import { execFile as execFile2, spawn } from "node:child_process";
 import { promisify as promisify2 } from "node:util";
 var run2 = promisify2(execFile2);
+var MAX_FILE_BYTES = 8 * 1024 * 1024;
+
+// ../../packages/adapters/claude-code/src/tree.ts
+var run3 = promisify3(execFile3);
 async function workingTreeFingerprint(projectRoot, scratchDir, timeoutMs = 2e4) {
-  const indexDir = join7(scratchDir, "tmp");
-  const indexFile = join7(indexDir, `index-${process.pid}-${randomUUID4()}`);
-  const env = { ...process.env, GIT_INDEX_FILE: indexFile, GIT_OPTIONAL_LOCKS: "0" };
-  const git = (args) => run2("git", args, { cwd: projectRoot, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 });
+  const inRepository = await run3("git", ["rev-parse", "--is-inside-work-tree"], { cwd: projectRoot, timeout: timeoutMs, windowsHide: true }).then(({ stdout }) => stdout.trim() === "true", () => false);
+  if (inRepository) {
+    const tree = await gitTree(projectRoot, scratchDir, timeoutMs);
+    return tree === void 0 ? void 0 : `git-tree:${tree}`;
+  }
+  const [only, ...others] = await repositoriesBelow(projectRoot);
+  if (only !== void 0 && others.length === 0) {
+    const tree = await gitTree(join9(projectRoot, only), scratchDir, timeoutMs);
+    if (tree !== void 0) return `git-sub:${encodeURIComponent(only)}:${tree}`;
+  }
+  return filesFingerprint(projectRoot, scratchDir);
+}
+var UNWATCHED = /* @__PURE__ */ new Set([".git", ".notched", "node_modules", "dist", "build", "out", ".next", "coverage", ".venv", "venv", "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]);
+var POSTGRES_DATA = ["PG_VERSION", "base", "global", "pg_wal"];
+var MAX_WATCHED_FILES = 1e4;
+var FILES_TIMEOUT_MS = 2e3;
+var STATS_AT_ONCE = 64;
+async function repositoriesBelow(root, limit = 2e3) {
+  const found = [];
+  let seen = 0;
+  const walk = async (folder, depth) => {
+    const entries = await readdir2(join9(root, folder), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || UNWATCHED.has(entry.name.toLowerCase()) || ++seen > limit) continue;
+      const child = folder ? `${folder}/${entry.name}` : entry.name;
+      if (existsSync2(join9(root, child, ".git"))) found.push(child);
+      else if (depth < 2) await walk(child, depth + 1);
+    }
+  };
+  await walk("", 1);
+  return found;
+}
+var FILE_LISTS = "files";
+var FILE_LISTS_KEPT = 40;
+async function keepFileList(scratchDir, hash, lines) {
   try {
-    await mkdir7(indexDir, { recursive: true });
+    const dir = join9(scratchDir, FILE_LISTS);
+    await mkdir9(dir, { recursive: true });
+    await writeFile9(join9(dir, `${hash}.txt`), lines.join("\n"), { flag: "wx" });
+    const all = await Promise.all((await readdir2(dir)).map(async (name) => ({ name, at: (await stat3(join9(dir, name))).mtimeMs })));
+    for (const old of all.sort((a, b) => b.at - a.at).slice(FILE_LISTS_KEPT)) await rm5(join9(dir, old.name), { force: true });
+  } catch {
+  }
+}
+async function filesFingerprint(root, scratchDir) {
+  const deadline = Date.now() + FILES_TIMEOUT_MS;
+  const files = [];
+  const folders = [""];
+  while (folders.length > 0) {
+    const folder = folders.pop();
+    let entries;
+    try {
+      entries = await readdir2(join9(root, folder), { withFileTypes: true });
+    } catch {
+      if (folder === "") return void 0;
+      continue;
+    }
+    if (folder !== "" && POSTGRES_DATA.every((name) => entries.some((entry) => entry.name === name))) continue;
+    for (const entry of entries) {
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (!UNWATCHED.has(entry.name.toLowerCase())) folders.push(path);
+      } else if (entry.isFile()) files.push(path);
+    }
+    if (files.length > MAX_WATCHED_FILES || Date.now() > deadline) return void 0;
+  }
+  files.sort();
+  const lines = new Array(files.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < files.length && Date.now() <= deadline) {
+      const index = next++;
+      const info = await stat3(join9(root, files[index])).catch(() => void 0);
+      lines[index] = `${files[index]}\0${info ? `${info.size}\0${info.mtimeMs}` : "gone"}`;
+    }
+  };
+  await Promise.all(Array.from({ length: STATS_AT_ONCE }, worker));
+  if (Date.now() > deadline) return void 0;
+  const hash = createHash2("sha256").update(lines.join("\n")).digest("hex");
+  await keepFileList(scratchDir, hash, lines);
+  return `files:${hash}`;
+}
+async function gitTree(projectRoot, scratchDir, timeoutMs) {
+  const indexDir = join9(scratchDir, "tmp");
+  const indexFile = join9(indexDir, `index-${process.pid}-${randomUUID6()}`);
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile, GIT_OPTIONAL_LOCKS: "0" };
+  const git = (args) => run3("git", args, { cwd: projectRoot, env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 });
+  try {
+    await mkdir9(indexDir, { recursive: true });
     try {
       await git(["read-tree", "HEAD"]);
     } catch {
@@ -1001,18 +1251,141 @@ async function workingTreeFingerprint(projectRoot, scratchDir, timeoutMs = 2e4) 
     await git(ignored ? ["add", "-A", "--", "."] : ["add", "-A", "--", ".", ":(exclude).notched"]);
     const { stdout } = await git(["write-tree"]);
     const tree = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(tree) ? `git-tree:${tree}` : void 0;
+    return /^[0-9a-f]{40,64}$/.test(tree) ? tree : void 0;
   } catch {
     return void 0;
   } finally {
-    await rm3(indexFile, { force: true }).catch(() => void 0);
-    await rm3(`${indexFile}.lock`, { force: true }).catch(() => void 0);
+    await rm5(indexFile, { force: true }).catch(() => void 0);
+    await rm5(`${indexFile}.lock`, { force: true }).catch(() => void 0);
   }
 }
 
+// ../../packages/adapters/claude-code/src/mistakes.ts
+import { createHash as createHash3 } from "node:crypto";
+import { appendFile as appendFile2, mkdir as mkdir10, readFile as readFile10 } from "node:fs/promises";
+import { join as join10 } from "node:path";
+var MISTAKE_SCHEMA = "notched.mistake/1";
+var MISTAKE_STATE_SCHEMA = "notched.mistake-state/1";
+var MISTAKE_PARTS = ["to-do", "block", "nudge", "checks", "message", "other"];
+var MAX_MISTAKE_TEXT = 500;
+var MAX_MISTAKES_PER_RUN = 10;
+var MAX_REPORT_BYTES = 256 * 1024;
+var FIELDS = /* @__PURE__ */ new Set(["part", "about", "did", "shouldHave"]);
+function mistakesPath(environment = process.env) {
+  return join10(notchedHome(environment), "mistakes.jsonl");
+}
+function parseNotchedWrong(value) {
+  if (value === void 0) return { entries: [], dropped: [] };
+  if (!Array.isArray(value)) return { entries: [], dropped: ["notchedWrong must be a list."] };
+  const entries = [];
+  const dropped = [];
+  value.forEach((item, index) => {
+    const problem = entryProblem(item);
+    if (problem) {
+      dropped.push(`notchedWrong[${index}] ${problem}`);
+      return;
+    }
+    const { part, about, did, shouldHave } = item;
+    entries.push({ part, ...about === void 0 ? {} : { about: about.trim() }, did: did.trim(), shouldHave: shouldHave.trim() });
+  });
+  return { entries, dropped };
+}
+function entryProblem(item) {
+  if (!isRecord(item)) return "must be an object.";
+  const unknown = Object.keys(item).find((key2) => !FIELDS.has(key2));
+  if (unknown !== void 0) return `has unknown field '${unknown.slice(0, 40)}'.`;
+  if (!MISTAKE_PARTS.includes(item["part"])) return `part must be one of ${MISTAKE_PARTS.join(", ")}.`;
+  for (const name of ["did", "shouldHave"]) {
+    const text4 = item[name];
+    if (typeof text4 !== "string" || text4.trim().length === 0) return `${name} must be a non-empty string.`;
+    if (text4.length > MAX_MISTAKE_TEXT) return `${name} is longer than ${MAX_MISTAKE_TEXT} characters.`;
+  }
+  const about = item["about"];
+  if (about !== void 0 && (typeof about !== "string" || about.length > MAX_MISTAKE_TEXT)) return `about must be a string of at most ${MAX_MISTAKE_TEXT} characters.`;
+  return void 0;
+}
+async function recordMistakes(input) {
+  let value;
+  try {
+    const bytes = await readFile10(join10(input.stateDir, "reports", `${safeFileName(input.runId)}.json`));
+    if (bytes.length > MAX_REPORT_BYTES) return { added: 0, dropped: [] };
+    value = JSON.parse(bytes.toString("utf8").replace(/^﻿/, ""));
+  } catch {
+    return { added: 0, dropped: [] };
+  }
+  if (!isRecord(value) || value["runId"] !== input.runId) return { added: 0, dropped: [] };
+  const { entries, dropped } = parseNotchedWrong(value["notchedWrong"]);
+  if (entries.length === 0) return { added: 0, dropped };
+  const environment = input.environment ?? process.env;
+  const known = new Set((await readMistakes(environment)).filter((item) => item.runId === input.runId).map((item) => item.id));
+  const clean = (text4) => redactSecrets(text4).replace(/[\r\n\t]+/g, " ");
+  const lines = [];
+  for (const [index, entry] of entries.entries()) {
+    const id = createHash3("sha256").update(JSON.stringify([input.runId, entry.part, entry.about ?? "", entry.did, entry.shouldHave])).digest("hex").slice(0, 12);
+    if (known.has(id)) continue;
+    if (known.size >= MAX_MISTAKES_PER_RUN) {
+      dropped.push(`${entries.length - index} more: a run keeps at most ${MAX_MISTAKES_PER_RUN}.`);
+      break;
+    }
+    known.add(id);
+    const record6 = {
+      schema: MISTAKE_SCHEMA,
+      id,
+      at: (input.now ?? /* @__PURE__ */ new Date()).toISOString(),
+      project: input.projectRoot,
+      runId: input.runId,
+      ...input.profile ? { profile: input.profile } : {},
+      notched: input.notchedVersion,
+      part: entry.part,
+      ...entry.about === void 0 ? {} : { about: clean(entry.about) },
+      did: clean(entry.did),
+      shouldHave: clean(entry.shouldHave),
+      by: "agent",
+      state: "open"
+    };
+    lines.push(`${JSON.stringify(record6)}
+`);
+  }
+  if (lines.length > 0) {
+    await mkdir10(notchedHome(environment), { recursive: true });
+    await appendFile2(mistakesPath(environment), lines.join(""), "utf8");
+  }
+  return { added: lines.length, dropped };
+}
+async function readMistakes(environment = process.env) {
+  let text4;
+  try {
+    text4 = await readFile10(mistakesPath(environment), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+  const mistakes = /* @__PURE__ */ new Map();
+  for (const line of text4.split("\n")) {
+    if (!line.trim()) continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isRecord(value) || typeof value["id"] !== "string") continue;
+    if (value["schema"] === MISTAKE_SCHEMA && MISTAKE_PARTS.includes(value["part"]) && typeof value["did"] === "string") {
+      if (!mistakes.has(value["id"])) mistakes.set(value["id"], value);
+    } else if (value["schema"] === MISTAKE_STATE_SCHEMA && (value["state"] === "confirmed" || value["state"] === "rejected")) {
+      const found = mistakes.get(value["id"]);
+      if (found) mistakes.set(value["id"], { ...found, state: value["state"] });
+    }
+  }
+  return [...mistakes.values()];
+}
+function groupMistakes(mistakes) {
+  return MISTAKE_PARTS.map((part) => ({ part, mistakes: mistakes.filter((item) => item.part === part).reverse() })).filter((group) => group.mistakes.length > 0).sort((a, b) => b.mistakes.length - a.mistakes.length);
+}
+
 // ../../packages/adapters/claude-code/src/researchCapture.ts
-import { mkdir as mkdir8, readFile as readFile7, readdir as readdir2, rm as rm4, writeFile as writeFile7 } from "node:fs/promises";
-import { join as join8 } from "node:path";
+import { mkdir as mkdir11, readFile as readFile11, readdir as readdir3, rm as rm6, writeFile as writeFile10 } from "node:fs/promises";
+import { join as join11 } from "node:path";
 var RESEARCH_SETTINGS_FILE = "notched.research.json";
 var RESEARCH_SETTINGS_SCHEMA = "notched.research/1";
 var RESEARCH_PROMPT_SCHEMA = "notched.research-prompt/1";
@@ -1035,13 +1408,13 @@ function validateResearchSettings(value) {
   return { settings: { schema: RESEARCH_SETTINGS_SCHEMA, projects, keepDays }, errors };
 }
 function researchSettingsPath(environment = process.env) {
-  return join8(notchedHome(environment), RESEARCH_SETTINGS_FILE);
+  return join11(notchedHome(environment), RESEARCH_SETTINGS_FILE);
 }
 async function readResearchSettings(environment = process.env) {
   const path = researchSettingsPath(environment);
   let text4;
   try {
-    text4 = await readFile7(path, "utf8");
+    text4 = await readFile11(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "off" };
     return { state: "invalid", path, errors: [`It could not be read: ${error.message}`] };
@@ -1061,7 +1434,7 @@ function captureCovers(settings, projectRoot) {
   return settings.projects.some((project) => projectKey(project) === key2);
 }
 function researchStore(environment = process.env) {
-  return join8(notchedHome(environment), "research", "captures");
+  return join11(notchedHome(environment), "research", "captures");
 }
 function safeRunId(runId) {
   if (!/^[A-Za-z0-9-]{1,80}$/.test(runId)) throw new Error(`Run ID '${runId}' cannot name a research file.`);
@@ -1075,9 +1448,9 @@ async function keepPromptForResearch(projectRoot, runId, prompt, at, environment
     const read = await readResearchSettings(environment);
     if (read.state !== "ok" || !captureCovers(read.settings, projectRoot)) return false;
     const dir = researchStore(environment);
-    await mkdir8(dir, { recursive: true });
+    await mkdir11(dir, { recursive: true });
     const record6 = { schema: RESEARCH_PROMPT_SCHEMA, runId, project: projectKey(projectRoot), keptAt: at.toISOString(), keepUntil: keepUntil(at, read.settings.keepDays), prompt };
-    await writeFile7(join8(dir, `${safeRunId(runId)}.prompt.json`), `${JSON.stringify(record6, null, 2)}
+    await writeFile10(join11(dir, `${safeRunId(runId)}.prompt.json`), `${JSON.stringify(record6, null, 2)}
 `, { flag: "wx" });
     return true;
   } catch {
@@ -1086,7 +1459,63 @@ async function keepPromptForResearch(projectRoot, runId, prompt, at, environment
 }
 
 // ../../packages/adapters/claude-code/src/transcript.ts
-import { open } from "node:fs/promises";
+import { open, stat as stat4 } from "node:fs/promises";
+
+// ../../packages/adapters/claude-code/src/install.ts
+import { readFile as readFile12 } from "node:fs/promises";
+import { join as join12 } from "node:path";
+var NOTCHED_HOOK_MARKERS = ["hookEntry", "claude-code-hook", "notched-hook"];
+var MACHINE_HOOK_FLAG = "--machine";
+function notchedHookCommands(settings) {
+  const commands = [];
+  if (!isRecord(settings) || !isRecord(settings.hooks)) return commands;
+  for (const entries of Object.values(settings.hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!isRecord(entry) || !Array.isArray(entry.hooks)) continue;
+      for (const hook of entry.hooks) {
+        if (isRecord(hook) && typeof hook.command === "string" && isNotchedHookCommand(hook.command)) commands.push(hook.command);
+      }
+    }
+  }
+  return commands;
+}
+function isNotchedHookCommand(command) {
+  return NOTCHED_HOOK_MARKERS.some((marker) => command.includes(marker));
+}
+async function notchedHookEventsInFile(path) {
+  try {
+    const settings = JSON.parse((await readFile12(path, "utf8")).replace(/^﻿/, ""));
+    if (!isRecord(settings) || !isRecord(settings.hooks)) return [];
+    return Object.entries(settings.hooks).filter(([, entries]) => Array.isArray(entries) && entries.some((entry) => isRecord(entry) && Array.isArray(entry.hooks) && entry.hooks.some((hook) => isRecord(hook) && typeof hook.command === "string" && isNotchedHookCommand(hook.command)))).map(([event]) => event);
+  } catch {
+    return [];
+  }
+}
+async function notchedHookCommandsInFile(path) {
+  try {
+    return notchedHookCommands(JSON.parse((await readFile12(path, "utf8")).replace(/^﻿/, "")));
+  } catch {
+    return [];
+  }
+}
+async function notchedInstallStatus(projectRoot, environment = process.env) {
+  const dir = claudeUserConfigDir(environment);
+  const machineCommands = [...await notchedHookCommandsInFile(join12(dir, "settings.json")), ...await notchedHookCommandsInFile(join12(dir, "settings.local.json"))];
+  const failureEvents = [...await notchedHookEventsInFile(join12(dir, "settings.json")), ...await notchedHookEventsInFile(join12(dir, "settings.local.json"))];
+  const machine = machineCommands.length === 0 ? "none" : machineCommands.every((command) => command.includes(MACHINE_HOOK_FLAG)) && failureEvents.includes("PostToolUseFailure") ? "current" : "outdated";
+  let projectHasOwnHooks = false;
+  const projectEvents = [];
+  if (projectRoot) {
+    for (const file of ["settings.json", "settings.local.json"]) {
+      if ((await notchedHookCommandsInFile(join12(projectRoot, ".claude", file))).length > 0) projectHasOwnHooks = true;
+      projectEvents.push(...await notchedHookEventsInFile(join12(projectRoot, ".claude", file)));
+    }
+  }
+  return { machine, projectHasOwnHooks, ...projectHasOwnHooks && !projectEvents.includes("PostToolUseFailure") ? { projectHooksMissFailures: true } : {} };
+}
+
+// ../../packages/adapters/claude-code/src/transcript.ts
 async function contextTokens(transcriptPath, maxBytes = 1024 * 1024) {
   return (await lastCall(transcriptPath, maxBytes))?.tokens;
 }
@@ -1115,6 +1544,37 @@ async function lastCall(transcriptPath, maxBytes = 1024 * 1024) {
 }
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+var PLUGIN_COMMAND = /scripts\/hook\.sh"? --plugin/;
+async function missedHookCalls(transcriptPath, since, maxBytes = 16 * 1024 * 1024) {
+  const tail = await readTail(transcriptPath, maxBytes);
+  const from = Date.parse(since);
+  if (tail === void 0 || Number.isNaN(from)) return void 0;
+  const found = { beforeTool: 0, afterTool: 0, other: 0, atLeast: false };
+  const seen = /* @__PURE__ */ new Set();
+  const lines = tail.split("\n");
+  const first = /"timestamp":"([^"]+)"/.exec(lines.find((line) => line.includes('"timestamp":"')) ?? "")?.[1];
+  found.atLeast = (await stat4(transcriptPath)).size > maxBytes && first !== void 0 && Date.parse(first) > from;
+  for (const line of lines) {
+    if (!line.includes('"hook_non_blocking_error"') && !line.includes('"hook_cancelled"')) continue;
+    let value;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!isObject(value) || typeof value.timestamp !== "string" || !(Date.parse(value.timestamp) >= from) || !isObject(value.attachment)) continue;
+    const { type, hookEvent, toolUseID, command, timedOut } = value.attachment;
+    if (type !== "hook_non_blocking_error" && !(type === "hook_cancelled" && timedOut === true)) continue;
+    if (typeof command !== "string" || !(isNotchedHookCommand(command) || PLUGIN_COMMAND.test(command))) continue;
+    const key2 = `${String(hookEvent)}:${String(toolUseID)}`;
+    if (seen.has(key2)) continue;
+    seen.add(key2);
+    if (hookEvent === "PreToolUse") found.beforeTool += 1;
+    else if (hookEvent === "PostToolUse") found.afterTool += 1;
+    else found.other += 1;
+  }
+  return found;
 }
 async function readTail(path, maxBytes) {
   let handle2;
@@ -1160,17 +1620,17 @@ async function isMidTurnMessage(transcriptPath, prompt, maxBytes = 2 * 1024 * 10
 }
 
 // ../../packages/adapters/claude-code/src/replyStyle.ts
-import { mkdir as mkdir9, readFile as readFile8, writeFile as writeFile8 } from "node:fs/promises";
-import { dirname as dirname4, join as join9 } from "node:path";
+import { mkdir as mkdir12, readFile as readFile13, writeFile as writeFile11 } from "node:fs/promises";
+import { dirname as dirname4, join as join13 } from "node:path";
 var REPLY_STYLE_FILE = "notched.replies.json";
 var REPLY_STYLE_SCHEMA = "notched.replies/1";
 var CONCISE_REPLIES_LINE = "[Notched] The user turned on concise replies. In what you write to the user: no filler, pleasantries, or restating the request; say each thing once; short sentences and lists are fine. Keep code, commands, paths, error text, numbers and negations exact. Write fully and plainly for security warnings, irreversible actions, ordered steps, and anything saved to files (code, comments, commits, docs).";
 function replyStylePath(environment = process.env) {
-  return join9(notchedHome(environment), REPLY_STYLE_FILE);
+  return join13(notchedHome(environment), REPLY_STYLE_FILE);
 }
 async function readReplyStyle(environment = process.env) {
   try {
-    const value = JSON.parse(await readFile8(replyStylePath(environment), "utf8"));
+    const value = JSON.parse(await readFile13(replyStylePath(environment), "utf8"));
     if (typeof value === "object" && value !== null && value.schema === REPLY_STYLE_SCHEMA && value.style === "concise") return "concise";
   } catch {
   }
@@ -1181,17 +1641,17 @@ function startsFreshContext(source) {
 }
 
 // ../../packages/adapters/claude-code/src/contextGuard.ts
-import { mkdir as mkdir10, readFile as readFile9, writeFile as writeFile9 } from "node:fs/promises";
-import { dirname as dirname5, join as join10 } from "node:path";
+import { mkdir as mkdir13, readFile as readFile14, writeFile as writeFile12 } from "node:fs/promises";
+import { dirname as dirname5, join as join14 } from "node:path";
 var CONTEXT_GUARD_FILE = "notched.context.json";
 var CONTEXT_GUARD_SCHEMA = "notched.context/1";
 var DEFAULT_CONTEXT_GUARD_LIMITS = { forkTokens: 15e4, idleMs: 60 * 6e4, idleTokens: 15e4 };
 function contextGuardPath(environment = process.env) {
-  return join10(notchedHome(environment), CONTEXT_GUARD_FILE);
+  return join14(notchedHome(environment), CONTEXT_GUARD_FILE);
 }
 async function readContextGuard(environment = process.env) {
   try {
-    const value = JSON.parse(await readFile9(contextGuardPath(environment), "utf8"));
+    const value = JSON.parse(await readFile14(contextGuardPath(environment), "utf8"));
     if (value?.schema === CONTEXT_GUARD_SCHEMA && (value.level === "off" || value.level === "strict" || value.level === "normal")) return value.level;
   } catch {
   }
@@ -1201,11 +1661,11 @@ function isFork(toolName, toolInput) {
   return (toolName === "Agent" || toolName === "Task") && toolInput?.subagent_type === "fork";
 }
 function statePath(stateDir, sessionFile) {
-  return join10(stateDir, `${sessionFile}.guard.json`);
+  return join14(stateDir, `${sessionFile}.guard.json`);
 }
 async function loadState(path) {
   try {
-    return JSON.parse(await readFile9(path, "utf8"));
+    return JSON.parse(await readFile14(path, "utf8"));
   } catch {
     return {};
   }
@@ -1214,8 +1674,8 @@ async function seenBefore(path, kind, key2) {
   const state = await loadState(path);
   const keys = state[kind] ?? [];
   if (keys.includes(key2)) return true;
-  await mkdir10(dirname5(path), { recursive: true });
-  await writeFile9(path, `${JSON.stringify({ ...state, [kind]: [...keys, key2].slice(-20) })}
+  await mkdir13(dirname5(path), { recursive: true });
+  await writeFile12(path, `${JSON.stringify({ ...state, [kind]: [...keys, key2].slice(-20) })}
 `, "utf8");
   return false;
 }
@@ -1249,12 +1709,12 @@ async function checkIdlePrompt(options) {
 }
 
 // ../../packages/adapters/claude-code/src/report.ts
-import { createHash as createHash2 } from "node:crypto";
-import { readFile as readFile10 } from "node:fs/promises";
-import { join as join11 } from "node:path";
+import { createHash as createHash4 } from "node:crypto";
+import { readFile as readFile15 } from "node:fs/promises";
+import { join as join15 } from "node:path";
 var REPORT_SCHEMA = "notched.claude-code.report/1";
 var STATUSES = /* @__PURE__ */ new Set(["PASS", "FAIL", "UNKNOWN", "OUT_OF_SCOPE"]);
-var MAX_REPORT_BYTES = 256 * 1024;
+var MAX_REPORT_BYTES2 = 256 * 1024;
 var MAX_SUMMARY = 2e3;
 function reportPath(runId, logDir = ".notched/claude-code") {
   return `${logDir.replaceAll("\\", "/").replace(/\/$/, "")}/reports/${safeFileName(runId)}.json`;
@@ -1262,12 +1722,12 @@ function reportPath(runId, logDir = ".notched/claude-code") {
 async function readRequirementReport(stateDir, runId, requirements) {
   let bytes;
   try {
-    bytes = await readFile10(join11(stateDir, "reports", `${safeFileName(runId)}.json`));
+    bytes = await readFile15(join15(stateDir, "reports", `${safeFileName(runId)}.json`));
   } catch (error) {
     if (error.code === "ENOENT") return { state: "missing" };
     return { state: "invalid", errors: [`The report could not be read: ${error instanceof Error ? error.message : String(error)}`] };
   }
-  if (bytes.length > MAX_REPORT_BYTES) return { state: "invalid", errors: [`The report is larger than ${MAX_REPORT_BYTES} bytes.`] };
+  if (bytes.length > MAX_REPORT_BYTES2) return { state: "invalid", errors: [`The report is larger than ${MAX_REPORT_BYTES2} bytes.`] };
   let value;
   try {
     value = JSON.parse(bytes.toString("utf8").replace(/^﻿/, ""));
@@ -1277,12 +1737,12 @@ async function readRequirementReport(stateDir, runId, requirements) {
   const errors = validateReport(value, runId, requirements);
   if (errors.length > 0) return { state: "invalid", errors };
   const results = value.results.map(({ requirementId, status: status2, summary }) => ({ requirementId, status: status2, summary: summary.trim() }));
-  return { state: "ok", results, sha256: `sha256:${createHash2("sha256").update(bytes).digest("hex")}` };
+  return { state: "ok", results, sha256: `sha256:${createHash4("sha256").update(bytes).digest("hex")}` };
 }
 function validateReport(value, runId, requirements) {
   if (!isRecord(value)) return ["The report must be a JSON object."];
   const errors = [];
-  for (const key2 of Object.keys(value)) if (!["schema", "runId", "results"].includes(key2)) errors.push(`Unknown report field '${key2}'.`);
+  for (const key2 of Object.keys(value)) if (!["schema", "runId", "results", "notchedWrong"].includes(key2)) errors.push(`Unknown report field '${key2}'.`);
   if (value.schema !== REPORT_SCHEMA) errors.push(`schema must be '${REPORT_SCHEMA}'.`);
   if (value.runId !== runId) errors.push(`runId must be '${runId}'.`);
   if (!Array.isArray(value.results)) return [...errors, "results must be an array."];
@@ -1303,6 +1763,8 @@ function validateReport(value, runId, requirements) {
   });
   return errors;
 }
+var NOTCHED_WRONG_SENTENCE = 'If Notched itself was wrong in this run, you may add "notchedWrong": [{"part": "to-do, block, nudge, checks, message or other", "about": "the to-do id or rule, optional", "did": "what Notched did", "shouldHave": "what it should have done"}] to that file; it is kept on this computer and changes nothing about the run.';
+var NO_SPECIAL_CASING_SENTENCE = "Do not special-case tests to make them pass.";
 function requirementContextLines(runId, requirements, logDir, mode = "required") {
   if (requirements.length === 0) return [];
   const example = JSON.stringify({
@@ -1314,27 +1776,27 @@ function requirementContextLines(runId, requirements, logDir, mode = "required")
     return [
       "To-dos for this run (guidance: the Stop gate does not block on them, only on checks Notched runs itself):",
       ...requirements.map((item) => `- ${item.id}: ${item.description}`),
-      `Do what fits the request and skip the rest. Before you finish, write each to-do's status to ${reportPath(runId, logDir)} as JSON like ${example}: PASS only when checked, otherwise FAIL or UNKNOWN, or OUT_OF_SCOPE with the reason when it is not what the user asked. The user sees it.`
+      `Do what fits the request and skip the rest. Before you finish, write each to-do's status to ${reportPath(runId, logDir)} as JSON like ${example}: PASS only when checked, otherwise FAIL or UNKNOWN, or OUT_OF_SCOPE with the reason when it is not what the user asked. The user sees it. ${NO_SPECIAL_CASING_SENTENCE} ${NOTCHED_WRONG_SENTENCE}`
     ];
   }
   return [
     "Task Requirements for this run:",
     ...requirements.map((item) => `- ${item.id}: ${item.description}`),
-    `Before you finish, write your status for every requirement to ${reportPath(runId, logDir)} as JSON, for example ${example}. Use PASS only when you checked it; otherwise FAIL or UNKNOWN. Use OUT_OF_SCOPE, with the reason as the summary, only when a requirement cannot be done in this task or is not what the user asked; it is recorded as your unverified waiver, and waiving every requirement is not accepted. Notched's Stop gate reads this file. An unreported requirement is UNKNOWN, and UNKNOWN is not success.`
+    `Before you finish, write your status for every requirement to ${reportPath(runId, logDir)} as JSON, for example ${example}. Use PASS only when you checked it; otherwise FAIL or UNKNOWN. Use OUT_OF_SCOPE, with the reason as the summary, only when a requirement cannot be done in this task or is not what the user asked; it is recorded as your unverified waiver, and waiving every requirement is not accepted. Notched's Stop gate reads this file. An unreported requirement is UNKNOWN, and UNKNOWN is not success. ${NO_SPECIAL_CASING_SENTENCE} ${NOTCHED_WRONG_SENTENCE}`
   ];
 }
 
 // ../../packages/adapters/claude-code/src/backgroundPlan.ts
-import { mkdir as mkdir11, readFile as readFile11, rename as rename6, rm as rm5, writeFile as writeFile10 } from "node:fs/promises";
-import { dirname as dirname6, join as join12 } from "node:path";
+import { mkdir as mkdir14, readFile as readFile16, rename as rename8, rm as rm7, writeFile as writeFile13 } from "node:fs/promises";
+import { dirname as dirname6, join as join16 } from "node:path";
 var BACKGROUND_PLAN_SCHEMA = "notched.claude-code.background-plan/1";
 function backgroundPlanPath(stateDir, runId) {
-  return join12(stateDir, "plans", `${safeFileName(runId)}.json`);
+  return join16(stateDir, "plans", `${safeFileName(runId)}.json`);
 }
 async function readBackgroundPlan(stateDir, runId) {
   let value;
   try {
-    value = JSON.parse(await readFile11(backgroundPlanPath(stateDir, runId), "utf8"));
+    value = JSON.parse(await readFile16(backgroundPlanPath(stateDir, runId), "utf8"));
   } catch {
     return void 0;
   }
@@ -1400,16 +1862,17 @@ async function runHook(rawStdin, options = {}) {
   if (!record6) return decision;
   const stateDir = resolve5(resolveProjectRoot(input, options), options.logDir ?? ".notched/claude-code");
   if (options.logDir === void 0) await keepStateOutOfGit(resolveProjectRoot(input, options));
-  const store = new RunStore(stateDir, options.onRunEnding ? { onEnding: (run4, reason) => options.onRunEnding(run4, reason, { projectRoot: resolveProjectRoot(input, options), stateDir }) } : {});
+  const store = new RunStore(stateDir, options.onRunEnding ? { onEnding: (run5, reason) => options.onRunEnding(run5, reason, { projectRoot: resolveProjectRoot(input, options), stateDir }) } : {});
   const at = options.now?.() ?? /* @__PURE__ */ new Date();
   const problems = [];
-  let userNotice;
-  const finish = (result2) => userNotice && input.event === "UserPromptSubmit" && result2.exitCode === HOOK_EXIT.proceed ? { ...result2, stdout: JSON.stringify({ systemMessage: userNotice, hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: result2.stdout ?? "" } }) } : result2;
+  let userNotice = input.event === "SessionStart" ? options.sessionNotice : void 0;
+  let droppedMistakes = [];
+  const finish = (result2) => userNotice && (input.event === "UserPromptSubmit" || input.event === "SessionStart") && result2.exitCode === HOOK_EXIT.proceed ? { ...result2, stdout: JSON.stringify({ systemMessage: userNotice, hookSpecificOutput: { hookEventName: input.event, additionalContext: result2.stdout ?? "" } }) } : result2;
   const noteCrash = (stage, error) => recordHookCrash(stateDir, { error, stage, event: input.event, sessionId: input.sessionId, ...record6.runId ? { runId: record6.runId } : {}, stdin: rawStdin });
   try {
     if (input.event === "Stop" || input.event === "SessionEnd") await settleBackgroundPlan(store, stateDir, input.sessionId, at);
     const continued = input.event === "UserPromptSubmit" && isBackgroundNotice(input.prompt ?? "") ? await store.continueRun(input.sessionId, at) : void 0;
-    const joined = !continued && input.event === "UserPromptSubmit" && options.joinMidTurnMessages !== false && input.transcriptPath && input.prompt && await isMidTurnMessage(input.transcriptPath, input.prompt) ? await store.addMessage(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at) : void 0;
+    const joined = !continued && input.event === "UserPromptSubmit" && options.joinMidTurnMessages !== false && input.transcriptPath && input.prompt && await isMidTurnMessage(input.transcriptPath, input.prompt) && !(await store.activeRun(input.sessionId))?.setup?.skippedByUser ? await store.addMessage(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at) : void 0;
     const idle = input.event === "UserPromptSubmit" && !continued && !joined && input.transcriptPath && record6.promptSha256 ? await checkIdlePrompt({ level: await guardLevel(options), transcriptPath: input.transcriptPath, stateDir, sessionFile: safeFileName(input.sessionId), promptSha256: record6.promptSha256, now: at, ...options.contextGuardLimits ? { limits: options.contextGuardLimits } : {} }) : void 0;
     if (idle) {
       record6.contextTokens = idle.tokens;
@@ -1428,46 +1891,61 @@ async function runHook(rawStdin, options = {}) {
       record6.runId = joined.runId;
       decision = { ...decision, stdout: buildRunContext(joined, options, await planJoinedMessage(joined, input, store, options, stateDir)) };
     } else if (continued) {
-      const { run: run4, reopened } = continued;
-      record6.runId = run4.runId;
+      const { run: run5, reopened } = continued;
+      record6.runId = run5.runId;
       decision = {
         ...decision,
-        stdout: buildRunContext(run4, options, [
+        stdout: buildRunContext(run5, options, [
           // The run's to-dos are already in the agent's context (put back after a compaction by SessionStart), so they
           // are not repeated with every background result.
-          `This prompt is a background task's result, not a message from the user: it continues this run${(run4.requirements?.length ?? 0) > 0 ? ", with the same to-dos and report" : ""}${reopened ? ". The run had stopped; its Stop gate runs again when you finish, over all of the run's work" : ""}.`
+          `This prompt is a background task's result, not a message from the user: it continues this run${(run5.requirements?.length ?? 0) > 0 ? ", with the same to-dos and report" : ""}${reopened ? ". The run had stopped; its Stop gate runs again when you finish, over all of the run's work" : ""}.`
         ])
       };
     } else if (input.event === "UserPromptSubmit") {
       const tree = options.trackWorkingTree === false ? void 0 : await workingTreeFingerprint(resolveProjectRoot(input, options), stateDir);
-      const run4 = await store.startRun(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at, tree);
-      record6.runId = run4.runId;
-      if (input.prompt !== void 0) await keepPromptForResearch(resolveProjectRoot(input, options), run4.runId, input.prompt, at);
+      const run5 = await store.startRun(input.sessionId, { sha256: record6.promptSha256, length: record6.promptLength }, at, tree);
+      record6.runId = run5.runId;
+      if (input.prompt !== void 0) await keepPromptForResearch(resolveProjectRoot(input, options), run5.runId, input.prompt, at);
       const planContext = { projectRoot: resolveProjectRoot(input, options), stateDir, ...input.transcriptPath ? { transcriptPath: input.transcriptPath } : {} };
       const extra = [];
+      const skipped = leavesNotchedOut(input.prompt ?? "");
       let setup;
       if (options.setupRun) {
         try {
           setup = await options.setupRun(planContext);
-          if (setup) await store.recordSetup(run4.runId, setup);
+          if (setup) await store.recordSetup(run5.runId, setup);
         } catch (error) {
           setup = options.fallbackSetup ?? { plan: false, supervise: false, gate: true, requirements: "required" };
           const problem = `The project's Notched setup could not be used: ${describe(error)}`;
-          await store.recordSetup(run4.runId, setup, problem);
+          await store.recordSetup(run5.runId, setup, problem);
           extra.push(`${problem}. This run uses the fallback instead: ${describeSetup(setup)}.`);
         }
-        extra.push(...await unseenNotes(store, input.sessionId, setup?.notes ?? []));
+        if (!skipped) extra.push(...await unseenNotes(store, input.sessionId, setup?.notes ?? []));
       }
-      const runWithSetup = setup ? { ...run4, setup } : run4;
-      if (options.runContext) extra.push(...await options.runContext(runWithSetup, input.prompt ?? ""));
+      if (skipped) {
+        setup = { ...setup ?? { requirements: "required" }, plan: false, supervise: false, gate: false, skippedByUser: true };
+        await store.recordSetup(run5.runId, setup);
+        extra.push(SKIPPED_BY_USER_LINE);
+      }
+      const runWithSetup = setup ? { ...run5, setup } : run5;
+      if (options.runContext && !skipped) extra.push(...await options.runContext(runWithSetup, input.prompt ?? ""));
       if (options.planRun && (setup?.plan ?? true)) extra.push(...await planRequirements(runWithSetup, input.prompt ?? "", store, options, planContext, setup?.requirements ?? "required", at));
-      decision = { ...decision, stdout: buildRunContext(run4, options, extra) };
-    } else if (input.event === "Stop" && options.stopGate) {
-      const gated = await gateStop(input, record6, store, stateDir, resolveProjectRoot(input, options), options, at, noteCrash);
-      if (gated) decision = gated;
+      decision = { ...decision, stdout: buildRunContext(run5, options, extra) };
     } else if (input.event === "Stop") {
-      const ended = await store.endActiveRun(input.sessionId, "stopped", at);
-      if (ended) record6.runId = ended.runId;
+      droppedMistakes = await collectMistakes(input, store, stateDir, resolveProjectRoot(input, options), at).catch(async (error) => {
+        await noteCrash("run-state", error);
+        return [];
+      });
+      if (options.stopGate) {
+        const gated = await gateStop(input, record6, store, stateDir, resolveProjectRoot(input, options), options, at, noteCrash);
+        if (gated) {
+          Object.assign(record6, gated.record);
+          decision = { ...gated, record: record6 };
+        }
+      } else {
+        const ended = await store.endActiveRun(input.sessionId, "stopped", at);
+        if (ended) record6.runId = ended.runId;
+      }
     } else if (input.event === "SessionEnd") {
       const ended = await store.endActiveRun(input.sessionId, "session-ended", at);
       if (ended) record6.runId = ended.runId;
@@ -1478,8 +1956,8 @@ async function runHook(rawStdin, options = {}) {
       const lines = [];
       if (session && (input.source === "compact" || input.source === "clear")) {
         await store.updateSession(input.sessionId, { shownNotes: [] });
-        const run4 = session.activeRunId ? await store.loadRun(session.activeRunId) : void 0;
-        if (run4?.status === "active") lines.push(restoredRunContext(run4, options));
+        const run5 = session.activeRunId ? await store.loadRun(session.activeRunId) : void 0;
+        if (run5?.status === "active") lines.push(restoredRunContext(run5, options));
       }
       if (startsFreshContext(input.source)) {
         const style = typeof options.replyStyle === "function" ? await options.replyStyle() : options.replyStyle ?? await readReplyStyle();
@@ -1502,14 +1980,14 @@ async function runHook(rawStdin, options = {}) {
       const after = input.event === "PostToolUse" || input.event === "PostToolUseFailure";
       const supervisable = (input.event === "PreToolUse" || after) && input.toolName && input.toolInput;
       if (options.supervise && supervisable && session?.activeRunId && decision.exitCode !== HOOK_EXIT.block) {
-        const run4 = await store.loadRun(session.activeRunId);
-        if (run4 && run4.setup?.supervise !== false) {
+        const run5 = await store.loadRun(session.activeRunId);
+        if (run5 && run5.setup?.supervise !== false) {
           let verdict;
-          const events = await readRunEvents(stateDir, input.sessionId, run4.runId);
+          const events = await readRunEvents(stateDir, input.sessionId, run5.runId);
           try {
             verdict = await options.supervise({
               event: input.event,
-              run: run4,
+              run: run5,
               projectRoot: resolveProjectRoot(input, options),
               stateDir,
               tool: input.toolName,
@@ -1563,10 +2041,11 @@ ${decision.stderr ?? ""}` } : { exitCode: HOOK_EXIT.block, stderr: shown, record
         record6.contextTokens = hint.tokens;
         if (hint.message) {
           record6.contextHint = true;
-          decision = { ...decision, stdout: JSON.stringify({ systemMessage: hint.message }) };
+          decision = withUserMessage(decision, hint.message);
         }
       }
     }
+    if (droppedMistakes.length > 0) decision = withDroppedMistakes(decision, droppedMistakes);
   } catch (error) {
     await noteCrash("run-state", error);
     const message3 = `Notched could not update run state for this ${input.event} event: ${describe(error)}`;
@@ -1576,8 +2055,8 @@ ${decision.stderr ?? ""}` } : { exitCode: HOOK_EXIT.block, stderr: shown, record
     problems.push(message3);
   }
   try {
-    await mkdir12(stateDir, { recursive: true });
-    await appendFile2(join13(stateDir, `${safeFileName(input.sessionId)}.jsonl`), `${JSON.stringify(record6)}
+    await mkdir15(stateDir, { recursive: true });
+    await appendFile3(join17(stateDir, `${safeFileName(input.sessionId)}.jsonl`), `${JSON.stringify(record6)}
 `, "utf8");
   } catch (error) {
     problems.push(`Notched could not record this ${input.event} event: ${describe(error)}`);
@@ -1590,31 +2069,34 @@ ${decision.stderr ?? ""}` } : { exitCode: HOOK_EXIT.block, stderr: shown, record
   }
   return { ...decision, exitCode: HOOK_EXIT.nonBlockingError, stderr: message2 };
 }
-async function planJoinedMessage(run4, input, store, options, stateDir) {
+async function planJoinedMessage(run5, input, store, options, stateDir) {
   const lines = ["This message arrived while you were still working, so it joins this run instead of starting a new one: the run's to-dos, report, and Stop gate still apply, and any to-dos planned for this message are added to them."];
-  let current = run4;
-  if (options.planRun && (run4.setup?.plan ?? true)) {
-    const message2 = run4.messages?.length ?? 1;
+  let current = run5;
+  if (leavesNotchedOut(input.prompt ?? "")) {
+    lines.push("The user left Notched out of this message, so nothing was planned for it. The work already under way is still checked.");
+  } else if (options.planRun && (run5.setup?.plan ?? true)) {
+    const message2 = run5.messages?.length ?? 1;
     const context = { projectRoot: resolveProjectRoot(input, options), stateDir, ...input.transcriptPath ? { transcriptPath: input.transcriptPath } : {}, message: message2 };
     try {
-      const plan = await options.planRun(run4, input.prompt ?? "", context);
-      const added = await store.addMessagePlan(run4.runId, { requirements: checkedRequirements(plan.requirements) });
+      const plan = await options.planRun(run5, input.prompt ?? "", context);
+      const added = await store.addMessagePlan(run5.runId, { requirements: checkedRequirements(plan.requirements), ...plan.replaces ? { replaces: plan.replaces } : {} });
       current = added.run;
       lines.push(...plan.contextLines ?? []);
+      for (const item of added.replaced) lines.push(`The user's message changed '${item.id}', so '${item.replacedBy}' takes its place. Leave '${item.id}' out of your report.`);
       if (added.added.length === 0) lines.push("No to-dos were added for this message.");
     } catch (error) {
       const reason = describe(error).replace(/[.\s]+$/, "");
       const problem = /^Council did not run:/.test(reason) ? reason : `Planning this message failed: ${reason}`;
-      await store.addMessagePlan(run4.runId, { problem }).catch(() => void 0);
+      await store.addMessagePlan(run5.runId, { problem }).catch(() => void 0);
       lines.push(`${problem}. The run's earlier to-dos still apply.`);
     }
   }
   return [...lines, ...requirementContextLines(current.runId, current.requirements ?? [], options.logDir, current.setup?.requirements ?? "required")];
 }
 async function takeBackgroundPlan(store, stateDir, runId, at, options, waited) {
-  const run4 = await store.loadRun(runId);
-  const pending2 = run4?.backgroundPlan;
-  if (!run4 || !pending2 || pending2.arrivedAt || pending2.notShown) return void 0;
+  const run5 = await store.loadRun(runId);
+  const pending2 = run5?.backgroundPlan;
+  if (!run5 || !pending2 || pending2.arrivedAt || pending2.notShown) return void 0;
   let file = await readBackgroundPlan(stateDir, runId);
   const wait = options.backgroundPlanWait ?? DEFAULT_BACKGROUND_PLAN_WAIT;
   const sincePrompt = at.getTime() - Date.parse(pending2.startedAt);
@@ -1645,16 +2127,16 @@ async function takeBackgroundPlan(store, stateDir, runId, at, options, waited) {
   ].map((line) => `[Notched] ${line}`).join("\n");
 }
 async function settleBackgroundPlan(store, stateDir, sessionId, at) {
-  const run4 = await store.activeRun(sessionId);
-  const pending2 = run4?.backgroundPlan;
-  if (!run4 || !pending2 || pending2.arrivedAt || pending2.notShown) return;
-  const file = await readBackgroundPlan(stateDir, run4.runId);
+  const run5 = await store.activeRun(sessionId);
+  const pending2 = run5?.backgroundPlan;
+  if (!run5 || !pending2 || pending2.arrivedAt || pending2.notShown) return;
+  const file = await readBackgroundPlan(stateDir, run5.runId);
   if (!file) {
-    await store.recordBackgroundPlanUnfinished(run4.runId);
+    await store.recordBackgroundPlanUnfinished(run5.runId);
     return;
   }
   const plan = "problem" in file.result ? { problem: file.result.problem } : { requirements: file.result.requirements };
-  await store.adoptBackgroundPlan(run4.runId, plan, at, { notShown: "arrived-after-stop" });
+  await store.adoptBackgroundPlan(run5.runId, plan, at, { notShown: "arrived-after-stop" });
 }
 function checkedRequirements(items) {
   const ids = /* @__PURE__ */ new Set();
@@ -1666,68 +2148,126 @@ function checkedRequirements(items) {
   }
   return items.map(({ id, description, probe }) => ({ id, description: description.trim(), ...typeof probe === "string" && probe.trim() && probe.length <= 600 ? { probe: probe.trim() } : {} }));
 }
-async function planRequirements(run4, prompt, store, options, context, mode, at) {
+async function planRequirements(run5, prompt, store, options, context, mode, at) {
   try {
-    const plan = await options.planRun(run4, prompt, context);
+    const plan = await options.planRun(run5, prompt, context);
     if (plan.background) {
-      await store.recordBackgroundPlanStarted(run4.runId, at);
+      await store.recordBackgroundPlanStarted(run5.runId, at);
       return plan.contextLines ?? [];
     }
     const requirements = checkedRequirements(plan.requirements);
-    await store.recordPlan(run4.runId, { requirements });
-    return [...plan.contextLines ?? [], ...requirementContextLines(run4.runId, requirements, options.logDir, mode)];
+    await store.recordPlan(run5.runId, { requirements });
+    return [...plan.contextLines ?? [], ...requirementContextLines(run5.runId, requirements, options.logDir, mode)];
   } catch (error) {
     const reason = describe(error).replace(/[.\s]+$/, "");
     const problem = /^Council did not run:/.test(reason) ? reason : `Requirement planning failed: ${reason}`;
-    await store.recordPlan(run4.runId, { problem }).catch(() => void 0);
+    await store.recordPlan(run5.runId, { problem }).catch(() => void 0);
     return [`${problem}. This run has no Task Requirements; the Stop gate covers the project's checks only.`];
   }
 }
 async function gateStop(input, record6, store, stateDir, projectRoot, options, at, noteCrash) {
-  const run4 = await store.activeRun(input.sessionId);
-  if (!run4) return void 0;
-  record6.runId = run4.runId;
-  if (run4.setup?.gate === false) {
-    await store.endActiveRun(input.sessionId, "stopped", at, { blocks: 0, lastVerdict: "SKIPPED", reasons: ["This run's Profile intensity has no gate step, so the Stop gate did not run."] });
+  const run5 = await store.activeRun(input.sessionId);
+  if (!run5) return void 0;
+  record6.runId = run5.runId;
+  if (run5.setup?.gate === false) {
+    await store.endActiveRun(input.sessionId, "stopped", at, { blocks: 0, lastVerdict: "SKIPPED", reasons: [run5.setup.skippedByUser ? "The user left Notched out of this message, so nothing was planned, watched or checked." : "This run's Profile intensity has no gate step, so the Stop gate did not run."] });
     record6.gateVerdict = "SKIPPED";
     return { exitCode: HOOK_EXIT.proceed, record: record6 };
   }
-  const blocks = run4.gate?.blocks ?? 0;
-  const attempt = (run4.gate?.attempts ?? blocks) + 1;
+  const blocks = run5.gate?.blocks ?? 0;
+  const attempt = (run5.gate?.attempts ?? blocks) + 1;
   const maxBlocks = options.maxGateBlocks ?? 3;
-  const events = await readRunEvents(stateDir, input.sessionId, run4.runId);
+  const events = await readRunEvents(stateDir, input.sessionId, run5.runId);
   const atStop = options.trackWorkingTree === false ? void 0 : await workingTreeFingerprint(projectRoot, stateDir);
-  const workingTree = { ...run4.treeAtStart ? { atStart: run4.treeAtStart } : {}, ...atStop ? { atStop } : {} };
+  const workingTree = { ...run5.treeAtStart ? { atStart: run5.treeAtStart } : {}, ...atStop ? { atStop } : {} };
+  const missedHooks = input.transcriptPath ? await missedHookCalls(input.transcriptPath, run5.startedAt).catch(() => void 0) : void 0;
   let outcome;
   try {
-    outcome = await options.stopGate({ run: run4, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree });
+    outcome = await options.stopGate({ run: run5, projectRoot, stateDir, events, stopHookActive: input.stopHookActive ?? false, attempt, workingTree, ...missedHooks ? { missedHooks } : {} });
   } catch (error) {
     await noteCrash("stop-gate", error);
     outcome = { verdict: "UNKNOWN", reasons: [`The Notched Stop gate itself failed: ${describe(error)}`] };
   }
   record6.gateVerdict = outcome.verdict;
-  const maxRepeats = outcome.othersOnly ? 1 : options.maxRepeatBlocks ?? 2;
+  const maxRepeats = outcome.othersOnly || outcome.setupOnly ? 1 : options.maxRepeatBlocks ?? 2;
   const repeatKey = outcome.repeatKey ?? outcome.reasons.filter((reason) => !reason.startsWith("Receipt:")).join("\n");
-  const repeats = blocks > 0 && run4.gate?.repeatKey === repeatKey ? (run4.gate.repeats ?? 1) + 1 : 1;
-  const gate = { blocks, attempts: attempt, lastVerdict: outcome.verdict, reasons: outcome.reasons, repeatKey, repeats, ...outcome.receiptPath ? { receiptPath: outcome.receiptPath } : {} };
+  const repeats = blocks > 0 && run5.gate?.repeatKey === repeatKey ? (run5.gate.repeats ?? 1) + 1 : 1;
+  const caught = mergeCaught(run5.gate?.caught, outcome.saw, attempt);
+  const gate = { blocks, attempts: attempt, lastVerdict: outcome.verdict, reasons: outcome.reasons, repeatKey, repeats, ...run5.gate?.told ? { told: run5.gate.told } : {}, ...caught.length > 0 ? { caught } : {}, ...outcome.receiptPath ? { receiptPath: outcome.receiptPath } : {} };
+  const untold = (outcome.verdict === "PASS" || outcome.verdict === "SKIPPED") && blocks < maxBlocks ? (outcome.tellOnce ?? []).filter((item) => !run5.gate?.told?.includes(item.key)) : [];
+  if (untold.length > 0) {
+    await store.recordGate(run5.runId, { ...gate, blocks: blocks + 1, told: [...run5.gate?.told ?? [], ...untold.map((item) => item.key)] });
+    const header2 = `Notched Gate ${outcome.verdict}, but one thing first.`;
+    return { exitCode: HOOK_EXIT.block, stderr: [header2, ...untold.map((item) => `- ${item.text}`), "Notched holds you once for this; you may finish after it."].join("\n"), record: { ...record6, decision: "denied", reason: header2 } };
+  }
   if (outcome.verdict === "PASS" || outcome.verdict === "SKIPPED") {
     await store.endActiveRun(input.sessionId, "stopped", at, gate, outcome.receiptProblem);
-    return { exitCode: HOOK_EXIT.proceed, record: record6 };
+    const passed = { exitCode: HOOK_EXIT.proceed, record: record6 };
+    if (outcome.verdict === "PASS" && outcome.passedChecks?.length) return withUserMessage(passed, `Notched: checks passed (${outcome.passedChecks.join(", ")}).`);
+    if (outcome.nothingToCheck && !(await store.loadSession(input.sessionId))?.toldNothingToCheck) {
+      await store.updateSession(input.sessionId, { toldNothingToCheck: true });
+      return withUserMessage(passed, "Notched: nothing was checked. This project has no tests or type check that Notched can find, so it cannot tell whether this work is right.");
+    }
+    return passed;
   }
   if (blocks >= maxBlocks) {
     await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
-    return { exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict} after ${blocks} blocks; Claude was allowed to stop.` } };
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict} after ${blocks} blocks; Claude was allowed to stop.` } }, notPassedLine(outcome));
   }
-  if (repeats > maxRepeats) {
+  const lastStop = events.map((event) => event.event).lastIndexOf("Stop");
+  const idle = lastStop !== -1 && events.slice(lastStop + 1).every((event) => event.event === "SubagentStop" || event.event === "SessionStart");
+  if (repeats > maxRepeats || idle && repeats > 1) {
     await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
-    const why = outcome.othersOnly ? " (the failure points only at files changed outside Claude's file tools)" : "";
-    return { exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict} with the same result ${repeats} times in a row${why}; Claude was allowed to stop.` } };
+    const why = outcome.othersOnly ? " (the failure points only at files changed outside Claude's file tools)" : outcome.setupOnly ? " (Notched has no check to run for one its Profile requires)" : idle ? " (nothing was done in between)" : "";
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict} with the same result ${repeats} times in a row${why}; Claude was allowed to stop.` } }, notPassedLine(outcome));
   }
-  await store.recordGate(run4.runId, { ...gate, blocks: blocks + 1 });
+  if (outcome.setupOnly && blocks > 0 && outcome.reasons.every((reason) => reason.startsWith("Receipt:") || run5.gate?.reasons?.includes(reason))) {
+    await store.endActiveRun(input.sessionId, "gate-failed", at, gate, outcome.receiptProblem);
+    return withUserMessage({ exitCode: HOOK_EXIT.proceed, record: { ...record6, reason: `Gate ${outcome.verdict}: only a required check Notched has nothing to run for is left, and Claude was already told; Claude was allowed to stop.` } }, notPassedLine(outcome));
+  }
+  await store.recordGate(run5.runId, { ...gate, blocks: blocks + 1 });
   const header = `Notched Gate ${outcome.verdict}: this task is not done yet (block ${blocks + 1} of ${maxBlocks}).`;
-  const stuck = outcome.othersOnly ? ["This failure points only at files changed outside your file tools, most likely by another agent working in this tree. Do not edit their files. If it is not yours, stop and say so in your report: if the next stop gives the same result, Notched ends the run as failed and lets you stop."] : repeats === maxRepeats ? ["This is the same result as your last attempt. If the next attempt gives it again, Notched ends the run as failed and lets you stop. If you cannot fix it, stop and tell the user exactly what blocks you."] : [];
-  const message2 = [header, ...outcome.reasons.map((reason) => `- ${reason}`), ...stuck, "Fix these, then finish again. UNKNOWN is not success."].join("\n");
+  const stuck = outcome.othersOnly ? ["This failure points only at files changed outside your file tools, most likely by another agent working in this tree. Do not edit their files. If it is not yours, stop and say so in your report: if the next stop gives the same result, Notched ends the run as failed and lets you stop."] : outcome.setupOnly ? ["Nothing here is yours to fix. Tell the user in one or two sentences what is missing and their two choices, then stop: Notched lets you stop next time and records the run as not verified."] : repeats === maxRepeats ? ["This is the same result as your last attempt. If the next attempt gives it again, Notched ends the run as failed and lets you stop. If you cannot fix it, stop and tell the user exactly what blocks you."] : [];
+  const running = input.stillRunning ?? [];
+  const waiting = running.length > 0 && !outcome.othersOnly && !outcome.setupOnly ? [`Still running, started by you: ${running.slice(0, 3).map((task) => `"${task}"`).join(", ")}${running.length > 3 ? ` and ${running.length - 3} more` : ""}. If the points above depend on it, wait until it ends before you finish again: stopping sooner gives the same result and uses up a block. If they do not, fix them now.`] : [];
+  const firstFailure = !run5.gate || run5.gate.lastVerdict === "PASS" || run5.gate.lastVerdict === "SKIPPED";
+  const wayOut = firstFailure && !outcome.othersOnly && !outcome.setupOnly ? ["If you cannot fix this without weakening a test or special-casing it, stop and tell the user what blocks you: that is an accepted answer. The run stays not passed, and Notched may hold you once more before it lets you stop."] : [];
+  const wrong = firstFailure && (run5.requirements ?? []).length === 0 ? [`You may also write ${reportPath(run5.runId, options.logDir)} as {"schema": "${REPORT_SCHEMA}", "runId": "${run5.runId}", "results": []}. ${NOTCHED_WRONG_SENTENCE}`] : [];
+  const message2 = [header, ...outcome.reasons.map((reason) => `- ${reason}`), ...waiting, ...stuck, outcome.setupOnly ? "UNKNOWN is not success: do not tell the user that Notched verified this work." : "Fix these, then finish again. UNKNOWN is not success.", ...wayOut, ...wrong].join("\n");
   return { exitCode: HOOK_EXIT.block, stderr: message2, record: { ...record6, decision: "denied", reason: header } };
+}
+async function collectMistakes(input, store, stateDir, projectRoot, at) {
+  const run5 = await store.activeRun(input.sessionId);
+  if (!run5) return [];
+  const profile = run5.setup?.profile;
+  const build = await readHookBuild();
+  const { dropped } = await recordMistakes({
+    stateDir,
+    projectRoot,
+    runId: run5.runId,
+    ...profile ? { profile: { id: profile.profileId, version: profile.version } } : {},
+    notchedVersion: build ? `0.1.0+${build.slice("sha256:".length, "sha256:".length + 12)}` : "0.1.0",
+    now: at
+  });
+  return dropped;
+}
+function withDroppedMistakes(decision, dropped) {
+  const text4 = `Notched did not record some "Notched was wrong" entries: ${dropped.join(" ")}`;
+  if (decision.exitCode === HOOK_EXIT.block) return { ...decision, stderr: `${decision.stderr ?? ""}
+${text4}` };
+  return withUserMessage(decision, text4);
+}
+function withUserMessage(decision, text4) {
+  const shown = decision.stdout ? JSON.parse(decision.stdout).systemMessage : void 0;
+  return { ...decision, stdout: JSON.stringify({ systemMessage: shown ? `${shown}
+${text4}` : text4 }) };
+}
+function notPassedLine(outcome) {
+  const reasons = outcome.reasons.filter((reason) => !reason.startsWith("Receipt:"));
+  const first = (reasons[0] ?? "").replace(/\s+/g, " ");
+  const more = reasons.length > 1 ? ` (and ${reasons.length - 1} more)` : "";
+  const verdict = outcome.verdict === "FAIL" ? "NOT passed" : "NOT verified";
+  return `Notched: this work is ${verdict}. ${first.length > 300 ? `${first.slice(0, 300)}...` : first}${more}${outcome.receiptPath ? ` Receipt: ${outcome.receiptPath}` : ""}`;
 }
 function heldNudge(events, call2) {
   const same = (item) => {
@@ -1745,18 +2285,20 @@ function heldNudge(events, call2) {
   return void 0;
 }
 async function readRunEvents(stateDir, sessionId, runId) {
-  let text4;
+  let log;
   try {
-    text4 = await readFile12(join13(stateDir, `${safeFileName(sessionId)}.jsonl`), "utf8");
+    log = await readFile17(join17(stateDir, `${safeFileName(sessionId)}.jsonl`));
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
   }
   const events = [];
-  for (const line of text4.split("\n")) {
-    if (!line.trim()) continue;
+  let end = 0;
+  for (let at = log.indexOf(runId); at !== -1; at = log.indexOf(runId, end)) {
+    const newline = log.indexOf(10, at);
+    end = newline === -1 ? log.length : newline;
     try {
-      const value = JSON.parse(line);
+      const value = JSON.parse(log.toString("utf8", log.lastIndexOf(10, at) + 1, end));
       if (isRecord(value) && value.schema === EVENT_SCHEMA && value.runId === runId) events.push(value);
     } catch {
     }
@@ -1777,18 +2319,18 @@ async function unseenNotes(store, sessionId, notes) {
 function noteKey(note) {
   return sha256(note).slice(7, 23);
 }
-function restoredRunContext(run4, options) {
-  const lines = [`[Notched] The conversation was compacted while Notched run ${run4.runId} was working; the run is still active.`];
-  const setupLine = run4.setup?.notes?.[0];
+function restoredRunContext(run5, options) {
+  const lines = [`[Notched] The conversation was compacted while Notched run ${run5.runId} was working; the run is still active.`];
+  const setupLine = run5.setup?.notes?.[0];
   if (setupLine) lines.push(`[Notched] ${setupLine}`);
-  const todos = requirementContextLines(run4.runId, run4.requirements ?? [], options.logDir, run4.setup?.requirements ?? "required");
+  const todos = requirementContextLines(run5.runId, run5.requirements ?? [], options.logDir, run5.setup?.requirements ?? "required");
   if (todos.length > 0) lines.push(...todos.map((line) => line.startsWith("[Notched]") ? line : `[Notched] ${line}`));
-  else if (run4.backgroundPlan && !run4.backgroundPlan.arrivedAt) lines.push("[Notched] Council is still planning this run's to-dos; they reach you with a tool result.");
+  else if (run5.backgroundPlan && !run5.backgroundPlan.arrivedAt) lines.push("[Notched] Council is still planning this run's to-dos; they reach you with a tool result.");
   return lines.join("\n");
 }
 async function contextHintAtStop(store, sessionId, runId, transcriptPath, hint, at) {
-  const run4 = await store.loadRun(runId);
-  if (run4?.status !== "ended" || run4.endReason !== "stopped") return void 0;
+  const run5 = await store.loadRun(runId);
+  if (run5?.status !== "ended" || run5.endReason !== "stopped") return void 0;
   const tokens = await contextTokens(transcriptPath);
   if (tokens === void 0) return void 0;
   if (tokens < hint.minTokens) return { tokens };
@@ -1802,8 +2344,8 @@ async function contextHintAtStop(store, sessionId, runId, transcriptPath, hint, 
     message: `Notched: task finished. This session's context is about ${size} tokens, and every call reads all of it again. If your next request is a separate task, /clear first (or /compact to keep a summary); Notched's run records are kept either way.`
   };
 }
-function buildRunContext(run4, options, extra = []) {
-  const lines = [`[Notched] This prompt is Notched run ${run4.runId}.`];
+function buildRunContext(run5, options, extra = []) {
+  const lines = [`[Notched] This prompt is Notched run ${run5.runId}.`];
   if (options.protectedPaths && options.protectedPaths.length > 0) {
     lines.push(
       `[Notched] Project Rule enforced by Notched: Read, Write, Edit, MultiEdit, and NotebookEdit are blocked on paths matching ${options.protectedPaths.join(", ")}${options.protectedPaths.some(isEnvWildcard) ? ` (the .env wildcards do not cover the templates ${[...ENV_TEMPLATES].join(", ")}, which hold no secrets)` : ""}. Do not try to reach these files another way.`
@@ -1814,6 +2356,10 @@ function buildRunContext(run4, options, extra = []) {
 }
 function isBackgroundNotice(prompt) {
   return /^(?:<task-notification>[\s\S]*?<\/task-notification>\s*)+$/.test(prompt.trim());
+}
+var SKIPPED_BY_USER_LINE = "The user left Notched out of this message: nothing is planned, watched or checked for it, and the run is recorded as skipped, not passed. Do not tell the user that Notched checked this work.";
+function leavesNotchedOut(prompt) {
+  return /^(?:\/notched:skip(?=\s|$)|skip notched\s*(?:[:,.!]|\n|$))/i.test(prompt.trim());
 }
 function describeSetup(setup) {
   return [
@@ -1855,15 +2401,15 @@ function hashToolInput(toolInput) {
   }
 }
 function sha256(text4) {
-  return `sha256:${createHash3("sha256").update(text4, "utf8").digest("hex")}`;
+  return `sha256:${createHash5("sha256").update(text4, "utf8").digest("hex")}`;
 }
 function describe(error) {
   return error instanceof Error ? error.message : String(error);
 }
 async function keepStateOutOfGit(projectRoot) {
   try {
-    await mkdir12(join13(projectRoot, ".notched"), { recursive: true });
-    await writeFile11(join13(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
+    await mkdir15(join17(projectRoot, ".notched"), { recursive: true });
+    await writeFile14(join17(projectRoot, ".notched", ".gitignore"), "# Notched's local run records. Never committed.\n*\n", { flag: "wx" });
   } catch {
   }
 }
@@ -1906,11 +2452,11 @@ if (isMain) {
 }
 
 // ../../packages/adapters/claude-code/src/pluginSetup.ts
-import { copyFile as copyFile2, mkdir as mkdir15, readFile as readFile17, writeFile as writeFile14 } from "node:fs/promises";
-import { join as join18 } from "node:path";
+import { copyFile as copyFile2, mkdir as mkdir18, readFile as readFile21, writeFile as writeFile17 } from "node:fs/promises";
+import { join as join21 } from "node:path";
 
 // ../../packages/profiles/src/profile.ts
-import { createHash as createHash4 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 var EXECUTION_MODES = ["local", "hosted"];
 function droppedModeError(value) {
   return Array.isArray(value) && value.includes("official-byok") ? "Profile metadata 'executionModes' lists 'official-byok', which Notched dropped on 2026-12-05; an Official Profile runs on 'hosted'." : void 0;
@@ -2024,19 +2570,19 @@ function validateMetadata(metadata, errors) {
   }
 }
 function hashProfilePackage(profile) {
-  const digest = createHash4("sha256").update(canonicalizeJson(profile), "utf8").digest("hex");
+  const digest = createHash6("sha256").update(canonicalizeJson(profile), "utf8").digest("hex");
   return `sha256:${digest}`;
 }
 
 // ../../packages/profiles/src/library.ts
-import { existsSync as existsSync2 } from "node:fs";
-import { readdir as readdir3, readFile as readFile13 } from "node:fs/promises";
+import { existsSync as existsSync3 } from "node:fs";
+import { readdir as readdir4, readFile as readFile18 } from "node:fs/promises";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname7, join as join14, resolve as resolve6 } from "node:path";
+import { dirname as dirname7, join as join18, resolve as resolve6 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // ../../packages/profiles/src/profileV2.ts
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 var PROFILE_SCHEMA_V2 = "notched.profile/2";
 var BLOCK_MOMENTS = {
   triage: "prompt",
@@ -2097,7 +2643,7 @@ function validateProfilePackageV2(value) {
   return { valid: true, errors, packageHash: hashProfilePackageV2(value) };
 }
 function hashProfilePackageV2(profile) {
-  return `sha256:${createHash5("sha256").update(canonicalizeJson(profile), "utf8").digest("hex")}`;
+  return `sha256:${createHash7("sha256").update(canonicalizeJson(profile), "utf8").digest("hex")}`;
 }
 function validateMetadataV2(metadata, errors) {
   if (metadata === void 0) return;
@@ -2689,16 +3235,16 @@ var BUILT_IN_LIBRARY_DIR = builtInLibraryDir();
 function builtInLibraryDir() {
   const here = fileURLToPath(import.meta.url);
   if (here.replaceAll("\\", "/").includes("/packages/profiles/")) return fileURLToPath(new URL("../library/", import.meta.url));
-  const nextToBundle = join14(dirname7(here), "library-builtin");
-  return existsSync2(nextToBundle) ? nextToBundle : fileURLToPath(new URL("../library/", import.meta.url));
+  const nextToBundle = join18(dirname7(here), "library-builtin");
+  return existsSync3(nextToBundle) ? nextToBundle : fileURLToPath(new URL("../library/", import.meta.url));
 }
-var DEFAULT_LIBRARY_DIR = join14(homedir2(), ".notched", "library");
+var DEFAULT_LIBRARY_DIR = join18(homedir2(), ".notched", "library");
 var MAX_PACKAGE_BYTES = 512 * 1024;
 async function listLibrary(options = {}) {
   const listing = { entries: [], v2Entries: [], all: [], invalid: [] };
   await collect(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "built-in", listing);
-  await collect(join14(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "retired"), "built-in", listing, true);
-  await collect(options.libraryDir ?? join14(notchedHome(), "library"), "installed", listing);
+  await collect(join18(options.builtInDir ?? BUILT_IN_LIBRARY_DIR, "retired"), "built-in", listing, true);
+  await collect(options.libraryDir ?? join18(notchedHome(), "library"), "installed", listing);
   const seen = /* @__PURE__ */ new Map();
   for (const entry of [...listing.entries, ...listing.v2Entries]) {
     const key2 = `${entry.profileId}@${entry.version}`;
@@ -2716,17 +3262,17 @@ async function listLibrary(options = {}) {
 async function collect(dir, source, listing, retired = false) {
   let names;
   try {
-    names = (await readdir3(dir)).filter((name) => name.endsWith(".json")).sort();
+    names = (await readdir4(dir)).filter((name) => name.endsWith(".json")).sort();
   } catch (error) {
     if (error.code === "ENOENT") return;
     listing.invalid.push({ path: dir, errors: [`The ${source} library folder could not be read.`] });
     return;
   }
   for (const name of names) {
-    const path = join14(dir, name);
+    const path = join18(dir, name);
     let value;
     try {
-      const bytes = await readFile13(path);
+      const bytes = await readFile18(path);
       if (bytes.length > MAX_PACKAGE_BYTES) throw new Error(`larger than ${MAX_PACKAGE_BYTES} bytes`);
       value = JSON.parse(bytes.toString("utf8").replace(/^﻿/, ""));
     } catch (error) {
@@ -2755,11 +3301,15 @@ function editionId(profile, intensityId) {
   const sector = profile.metadata?.sector ?? "general";
   return `${profile.metadata?.publisherId ?? UNPUBLISHED}/${profile.id === sector ? profile.id : `${profile.id}-${sector}`}-${intensityId}`;
 }
+var NOTCH_NAMES = { light: "Notch 1", standard: "Notch 2", strict: "Notch 3" };
+function levelName(intensityId, packageLabel) {
+  return NOTCH_NAMES[intensityId] ?? packageLabel ?? intensityId;
+}
 function editionName(profile, intensityId) {
   const intensity = profile.schemaVersion === "notched.profile/2" ? profile.editions.find((item) => item.id === intensityId) : profile.intensityVariants.find((item) => item.id === intensityId);
   const sector = profile.metadata?.sector ?? "general";
   const sectorName = sector.charAt(0).toUpperCase() + sector.slice(1).replaceAll("-", " ");
-  return [profile.displayName, ...sectorName === profile.displayName ? [] : [sectorName], intensity?.label ?? intensityId].join(" \xB7 ");
+  return [profile.displayName, ...sectorName === profile.displayName ? [] : [sectorName], levelName(intensityId, intensity?.label)].join(" \xB7 ");
 }
 function toEntry(profile, source, packageHash) {
   return {
@@ -2778,7 +3328,7 @@ function toEntry(profile, source, packageHash) {
     defaultIntensityId: profile.defaultIntensityId,
     intensities: profile.intensityVariants.map((intensity) => ({
       id: intensity.id,
-      label: intensity.label,
+      label: levelName(intensity.id, intensity.label),
       editionId: editionId(profile, intensity.id),
       editionName: editionName(profile, intensity.id),
       steps: intensity.steps.map((step) => ({ id: step.id, role: step.role, mandatory: step.mandatory, ...step.summary ? { summary: step.summary } : {}, ...step.settings ? { settings: { ...step.settings } } : {} }))
@@ -2804,7 +3354,7 @@ function toEntryV2(profile, source, packageHash) {
     defaultIntensityId: profile.defaultEditionId,
     intensities: profile.editions.map((edition) => ({
       id: edition.id,
-      label: edition.label,
+      label: levelName(edition.id, edition.label),
       editionId: editionId(profile, edition.id),
       editionName: editionName(profile, edition.id),
       // What the edition runs, in order, as plain steps for the library and Desktop.
@@ -2831,7 +3381,7 @@ var PROJECT_PROFILE_SCHEMA = "notched.project-profile/1";
 async function readProjectProfile(projectRoot) {
   let text4;
   try {
-    text4 = await readFile13(resolve6(projectRoot, PROJECT_PROFILE_FILE), "utf8");
+    text4 = await readFile18(resolve6(projectRoot, PROJECT_PROFILE_FILE), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "none" };
     return { state: "invalid", errors: [`${PROJECT_PROFILE_FILE} could not be read.`] };
@@ -2863,9 +3413,9 @@ function validateProjectProfileSelection(selection, entries) {
 }
 
 // ../../packages/profiles/src/choice.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
-import { mkdir as mkdir13, readFile as readFile14, rename as rename7, rm as rm6, writeFile as writeFile12 } from "node:fs/promises";
-import { join as join15 } from "node:path";
+import { randomUUID as randomUUID7 } from "node:crypto";
+import { mkdir as mkdir16, readFile as readFile19, rename as rename9, rm as rm8, writeFile as writeFile15 } from "node:fs/promises";
+import { join as join19 } from "node:path";
 var MACHINE_PROJECTS_FILE = "projects.json";
 var MACHINE_PROJECTS_SCHEMA = "notched.projects/1";
 async function readEditionChoice(projectRoot, environment = process.env) {
@@ -2874,12 +3424,12 @@ async function readEditionChoice(projectRoot, environment = process.env) {
   if (own.state === "invalid") return { state: "invalid", source: "project", where: `the project's ${PROJECT_PROFILE_FILE}`, errors: own.errors };
   const home = notchedHome(environment);
   const projects = await readMachineProjects(home);
-  const projectsWhere = `this machine's choice for the project (${join15(home, MACHINE_PROJECTS_FILE)})`;
+  const projectsWhere = `this machine's choice for the project (${join19(home, MACHINE_PROJECTS_FILE)})`;
   if (projects.state === "invalid") return { state: "invalid", source: "machine-project", where: projectsWhere, errors: projects.errors };
   const mine = projects.state === "ok" ? projects.projects[projectKey(projectRoot)] : void 0;
   if (mine) return { state: "ok", source: "machine-project", where: projectsWhere, selection: mine };
   const fallback = await readProjectProfile(home);
-  const defaultWhere = `this machine's default Profile (${join15(home, PROJECT_PROFILE_FILE)})`;
+  const defaultWhere = `this machine's default Profile (${join19(home, PROJECT_PROFILE_FILE)})`;
   if (fallback.state === "ok") return { state: "ok", source: "machine-default", where: defaultWhere, selection: fallback.selection };
   if (fallback.state === "invalid") return { state: "invalid", source: "machine-default", where: defaultWhere, errors: fallback.errors };
   return { state: "none" };
@@ -2887,7 +3437,7 @@ async function readEditionChoice(projectRoot, environment = process.env) {
 async function readMachineProjects(home) {
   let text4;
   try {
-    text4 = await readFile14(join15(home, MACHINE_PROJECTS_FILE), "utf8");
+    text4 = await readFile19(join19(home, MACHINE_PROJECTS_FILE), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { state: "none" };
     return { state: "invalid", errors: [`${MACHINE_PROJECTS_FILE} could not be read.`] };
@@ -2915,25 +3465,25 @@ async function readMachineProjects(home) {
 async function writeMachineProjectChoice(projectRoot, selection, environment = process.env) {
   const home = notchedHome(environment);
   const current = await readMachineProjects(home);
-  if (current.state === "invalid") throw new Error(`Not changing ${join15(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
+  if (current.state === "invalid") throw new Error(`Not changing ${join19(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
   const projects = current.state === "ok" ? current.projects : {};
   projects[projectKey(projectRoot)] = { profileId: selection.profileId, version: selection.version, intensityId: selection.intensityId };
-  await mkdir13(home, { recursive: true });
-  const target = join15(home, MACHINE_PROJECTS_FILE);
-  const temporary = join15(home, `.${MACHINE_PROJECTS_FILE}.${process.pid}.${randomUUID5()}.tmp`);
+  await mkdir16(home, { recursive: true });
+  const target = join19(home, MACHINE_PROJECTS_FILE);
+  const temporary = join19(home, `.${MACHINE_PROJECTS_FILE}.${process.pid}.${randomUUID7()}.tmp`);
   try {
-    await writeFile12(temporary, `${JSON.stringify({ schemaVersion: MACHINE_PROJECTS_SCHEMA, projects }, null, 2)}
+    await writeFile15(temporary, `${JSON.stringify({ schemaVersion: MACHINE_PROJECTS_SCHEMA, projects }, null, 2)}
 `, { encoding: "utf8", flag: "wx" });
-    await rename7(temporary, target);
+    await rename9(temporary, target);
   } finally {
-    await rm6(temporary, { force: true }).catch(() => void 0);
+    await rm8(temporary, { force: true }).catch(() => void 0);
   }
   return target;
 }
 async function clearMachineProjectChoice(projectRoot, environment = process.env) {
   const home = notchedHome(environment);
   const current = await readMachineProjects(home);
-  if (current.state === "invalid") throw new Error(`Not changing ${join15(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
+  if (current.state === "invalid") throw new Error(`Not changing ${join19(home, MACHINE_PROJECTS_FILE)}: ${current.errors.join(" ")}`);
   if (current.state === "none" || !current.projects[projectKey(projectRoot)]) return false;
   const projects = { ...current.projects };
   delete projects[projectKey(projectRoot)];
@@ -2946,14 +3496,14 @@ async function writeMachineDefaultChoice(selection, environment = process.env) {
   return replaceAtomically(home, PROJECT_PROFILE_FILE, projectProfileFileText(selection));
 }
 async function replaceAtomically(folder, name, text4) {
-  await mkdir13(folder, { recursive: true });
-  const target = join15(folder, name);
-  const temporary = join15(folder, `.${name}.${process.pid}.${randomUUID5()}.tmp`);
+  await mkdir16(folder, { recursive: true });
+  const target = join19(folder, name);
+  const temporary = join19(folder, `.${name}.${process.pid}.${randomUUID7()}.tmp`);
   try {
-    await writeFile12(temporary, text4, { encoding: "utf8", flag: "wx" });
-    await rename7(temporary, target);
+    await writeFile15(temporary, text4, { encoding: "utf8", flag: "wx" });
+    await rename9(temporary, target);
   } finally {
-    await rm6(temporary, { force: true }).catch(() => void 0);
+    await rm8(temporary, { force: true }).catch(() => void 0);
   }
   return target;
 }
@@ -2962,73 +3512,17 @@ function isRecord3(value) {
 }
 
 // ../../packages/adapters/claude-code/src/machineInstall.ts
-import { createHash as createHash6, randomUUID as randomUUID6 } from "node:crypto";
-import { copyFile, cp, lstat, mkdir as mkdir14, readFile as readFile16, rename as rename8, rm as rm7, writeFile as writeFile13 } from "node:fs/promises";
-import { dirname as dirname8, join as join17, resolve as resolve7 } from "node:path";
+import { createHash as createHash8, randomUUID as randomUUID8 } from "node:crypto";
+import { copyFile, cp, lstat, mkdir as mkdir17, readFile as readFile20, rename as rename10, rm as rm9, writeFile as writeFile16 } from "node:fs/promises";
+import { dirname as dirname8, join as join20, resolve as resolve7 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
-
-// ../../packages/adapters/claude-code/src/install.ts
-import { readFile as readFile15 } from "node:fs/promises";
-import { join as join16 } from "node:path";
-var NOTCHED_HOOK_MARKERS = ["hookEntry", "claude-code-hook", "notched-hook"];
-var MACHINE_HOOK_FLAG = "--machine";
-function notchedHookCommands(settings) {
-  const commands = [];
-  if (!isRecord(settings) || !isRecord(settings.hooks)) return commands;
-  for (const entries of Object.values(settings.hooks)) {
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (!isRecord(entry) || !Array.isArray(entry.hooks)) continue;
-      for (const hook of entry.hooks) {
-        if (isRecord(hook) && typeof hook.command === "string" && isNotchedHookCommand(hook.command)) commands.push(hook.command);
-      }
-    }
-  }
-  return commands;
-}
-function isNotchedHookCommand(command) {
-  return NOTCHED_HOOK_MARKERS.some((marker) => command.includes(marker));
-}
-async function notchedHookEventsInFile(path) {
-  try {
-    const settings = JSON.parse((await readFile15(path, "utf8")).replace(/^﻿/, ""));
-    if (!isRecord(settings) || !isRecord(settings.hooks)) return [];
-    return Object.entries(settings.hooks).filter(([, entries]) => Array.isArray(entries) && entries.some((entry) => isRecord(entry) && Array.isArray(entry.hooks) && entry.hooks.some((hook) => isRecord(hook) && typeof hook.command === "string" && isNotchedHookCommand(hook.command)))).map(([event]) => event);
-  } catch {
-    return [];
-  }
-}
-async function notchedHookCommandsInFile(path) {
-  try {
-    return notchedHookCommands(JSON.parse((await readFile15(path, "utf8")).replace(/^﻿/, "")));
-  } catch {
-    return [];
-  }
-}
-async function notchedInstallStatus(projectRoot, environment = process.env) {
-  const dir = claudeUserConfigDir(environment);
-  const machineCommands = [...await notchedHookCommandsInFile(join16(dir, "settings.json")), ...await notchedHookCommandsInFile(join16(dir, "settings.local.json"))];
-  const failureEvents = [...await notchedHookEventsInFile(join16(dir, "settings.json")), ...await notchedHookEventsInFile(join16(dir, "settings.local.json"))];
-  const machine = machineCommands.length === 0 ? "none" : machineCommands.every((command) => command.includes(MACHINE_HOOK_FLAG)) && failureEvents.includes("PostToolUseFailure") ? "current" : "outdated";
-  let projectHasOwnHooks = false;
-  const projectEvents = [];
-  if (projectRoot) {
-    for (const file of ["settings.json", "settings.local.json"]) {
-      if ((await notchedHookCommandsInFile(join16(projectRoot, ".claude", file))).length > 0) projectHasOwnHooks = true;
-      projectEvents.push(...await notchedHookEventsInFile(join16(projectRoot, ".claude", file)));
-    }
-  }
-  return { machine, projectHasOwnHooks, ...projectHasOwnHooks && !projectEvents.includes("PostToolUseFailure") ? { projectHooksMissFailures: true } : {} };
-}
-
-// ../../packages/adapters/claude-code/src/machineInstall.ts
 function defaultRepoRoot() {
   return resolve7(dirname8(fileURLToPath2(import.meta.url)), "../../../..");
 }
 var DEFAULT_EDITION = { profileId: "general", version: "1.1", intensityId: "standard" };
 async function defaultEdition(builtInDir) {
   try {
-    const listing = await listLibrary({ ...builtInDir ? { builtInDir } : {}, libraryDir: join17(builtInDir ?? ".", "__no_installed_profiles__") });
+    const listing = await listLibrary({ ...builtInDir ? { builtInDir } : {}, libraryDir: join20(builtInDir ?? ".", "__no_installed_profiles__") });
     const versions = listing.all.filter((entry) => entry.source === "built-in" && entry.profileId === DEFAULT_EDITION.profileId).map((entry) => entry.version);
     const newest = versions.sort(compareVersions).at(-1);
     return newest ? { ...DEFAULT_EDITION, version: newest } : { ...DEFAULT_EDITION };
@@ -3042,13 +3536,13 @@ function compareVersions(a, b) {
   return aMajor - bMajor || aMinor - bMinor;
 }
 function claudeUserSettingsPath(environment = process.env) {
-  return join17(claudeUserConfigDir(environment), "settings.json");
+  return join20(claudeUserConfigDir(environment), "settings.json");
 }
 function installedHookDir(environment = process.env) {
-  return join17(notchedHome(environment), "hook");
+  return join20(notchedHome(environment), "hook");
 }
 var INSTALLED_HOOK_FILE = "notched-hook.mjs";
-function notchedHooks(hookFile = join17(installedHookDir(), INSTALLED_HOOK_FILE)) {
+function notchedHooks(hookFile = join20(installedHookDir(), INSTALLED_HOOK_FILE)) {
   const hook = hookFile.replaceAll("\\", "/");
   const protect = ' --protect ".env" --protect ".env.*"';
   const command = (extra, timeout) => ({ type: "command", command: `node "${hook}" ${MACHINE_HOOK_FLAG}${extra}`, timeout });
@@ -3100,7 +3594,7 @@ async function planInstall(options = {}) {
   let next = cleaned;
   if (!options.remove) {
     const hooks = isRecord4(cleaned.hooks) ? { ...cleaned.hooks } : {};
-    for (const [event, entries] of Object.entries(notchedHooks(join17(installedHookDir(environment), INSTALLED_HOOK_FILE)))) hooks[event] = [...Array.isArray(hooks[event]) ? hooks[event] : [], ...entries];
+    for (const [event, entries] of Object.entries(notchedHooks(join20(installedHookDir(environment), INSTALLED_HOOK_FILE)))) hooks[event] = [...Array.isArray(hooks[event]) ? hooks[event] : [], ...entries];
     next = { ...cleaned, hooks };
   }
   const settingsAfter = `${JSON.stringify(next, null, 2)}
@@ -3109,28 +3603,28 @@ async function planInstall(options = {}) {
   const machineFiles = [];
   if (!options.remove) {
     for (const name of ["notched.council.json", "notched.supervisor.json"]) {
-      const path = join17(home, name);
-      machineFiles.push(await readRegularFile(path) !== void 0 ? { path, action: "keep" } : { path, action: "create", from: join17(repoRoot, name) });
+      const path = join20(home, name);
+      machineFiles.push(await readRegularFile(path) !== void 0 ? { path, action: "keep" } : { path, action: "create", from: join20(repoRoot, name) });
     }
-    const editionPath = join17(home, PROJECT_PROFILE_FILE);
+    const editionPath = join20(home, PROJECT_PROFILE_FILE);
     const edition = await defaultEdition();
     machineFiles.push(await readRegularFile(editionPath) !== void 0 ? { path: editionPath, action: "keep" } : { path: editionPath, action: "create", text: projectProfileFileText(edition), edition });
   }
   const duplicateWarnings = [];
   if (options.projectRoot && !options.remove) {
     for (const file of ["settings.json", "settings.local.json"]) {
-      const path = join17(options.projectRoot, ".claude", file);
+      const path = join20(options.projectRoot, ".claude", file);
       if ((await notchedHookCommandsInFile(path)).length > 0) {
         duplicateWarnings.push(`${path} has its own Notched hooks. In that project they keep deciding and the machine hooks step aside (nothing runs twice). To use the machine setup there, remove the Notched entries from that file.`);
       }
     }
   }
-  const hookCopy = options.remove ? void 0 : { from: join17(repoRoot, "apps", "claude-code-hook", "dist"), to: installedHookDir(environment) };
+  const hookCopy = options.remove ? void 0 : { from: join20(repoRoot, "apps", "claude-code-hook", "dist"), to: installedHookDir(environment) };
   return { settingsPath, settingsBefore, settingsAfter, replacedEntries: removed, machineFiles, duplicateWarnings, ...hookCopy ? { hookCopy } : {} };
 }
 async function requireBuiltHook(repoRoot) {
   await requireCurrentBuild(repoRoot);
-  const path = join17(repoRoot, "apps", "claude-code-hook", "dist", "hook.mjs");
+  const path = join20(repoRoot, "apps", "claude-code-hook", "dist", "hook.mjs");
   try {
     const metadata = await lstat(path);
     if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error("not a regular file");
@@ -3144,17 +3638,17 @@ async function requireBuiltHook(repoRoot) {
 async function requireCurrentBuild(repoRoot) {
   let manifest;
   try {
-    manifest = JSON.parse(await readFile16(join17(repoRoot, "apps", "claude-code-hook", "dist", "hook-build.json"), "utf8"));
+    manifest = JSON.parse(await readFile20(join20(repoRoot, "apps", "claude-code-hook", "dist", "hook-build.json"), "utf8"));
   } catch {
     return;
   }
   if (typeof manifest.sourceHash !== "string" || !Array.isArray(manifest.trackedFiles)) return;
-  const hash = createHash6("sha256");
+  const hash = createHash8("sha256");
   for (const file of manifest.trackedFiles) {
     if (typeof file !== "string") return;
     let content;
     try {
-      content = await readFile16(join17(repoRoot, file));
+      content = await readFile20(join20(repoRoot, file));
     } catch {
       return;
     }
@@ -3176,27 +3670,27 @@ async function applyInstall(plan) {
     done.push(`Copied the built hook to ${plan.hookCopy.to}.`);
   }
   if (plan.settingsAfter !== plan.settingsBefore) {
-    await mkdir14(dirname8(plan.settingsPath), { recursive: true });
+    await mkdir17(dirname8(plan.settingsPath), { recursive: true });
     if (plan.settingsBefore !== void 0) {
       const backup = `${plan.settingsPath}.before-notched-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
       await copyFile(plan.settingsPath, backup);
       done.push(`Saved the previous settings as ${backup}.`);
     }
-    const temporary = `${plan.settingsPath}.${process.pid}.${randomUUID6()}.tmp`;
+    const temporary = `${plan.settingsPath}.${process.pid}.${randomUUID8()}.tmp`;
     try {
-      await writeFile13(temporary, plan.settingsAfter, { encoding: "utf8", flag: "wx" });
-      await rename8(temporary, plan.settingsPath);
+      await writeFile16(temporary, plan.settingsAfter, { encoding: "utf8", flag: "wx" });
+      await rename10(temporary, plan.settingsPath);
     } finally {
-      await rm7(temporary, { force: true }).catch(() => void 0);
+      await rm9(temporary, { force: true }).catch(() => void 0);
     }
     done.push(`Updated ${plan.settingsPath}.`);
   }
   for (const file of plan.machineFiles) {
     if (file.action !== "create") continue;
-    await mkdir14(dirname8(file.path), { recursive: true });
-    const text4 = file.text ?? await readFile16(file.from, "utf8");
+    await mkdir17(dirname8(file.path), { recursive: true });
+    const text4 = file.text ?? await readFile20(file.from, "utf8");
     try {
-      await writeFile13(file.path, text4, { encoding: "utf8", flag: "wx" });
+      await writeFile16(file.path, text4, { encoding: "utf8", flag: "wx" });
       done.push(`Created ${file.path}.`);
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
@@ -3209,7 +3703,7 @@ async function readRegularFile(path) {
   try {
     const metadata = await lstat(path);
     if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error(`${path} is not a regular file; refusing to use it.`);
-    return await readFile16(path, "utf8");
+    return await readFile20(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return void 0;
     throw error;
@@ -3219,12 +3713,12 @@ function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 async function replaceHookCopy(from, to) {
-  const staged = `${to}.new-${process.pid}-${randomUUID6()}`;
-  const previous = `${to}.old-${process.pid}-${randomUUID6()}`;
-  await mkdir14(dirname8(to), { recursive: true });
+  const staged = `${to}.new-${process.pid}-${randomUUID8()}`;
+  const previous = `${to}.old-${process.pid}-${randomUUID8()}`;
+  await mkdir17(dirname8(to), { recursive: true });
   try {
     await cp(from, staged, { recursive: true, errorOnExist: true, force: false });
-    await rename8(join17(staged, "hook.mjs"), join17(staged, INSTALLED_HOOK_FILE));
+    await rename10(join20(staged, "hook.mjs"), join20(staged, INSTALLED_HOOK_FILE));
     let moved = false;
     try {
       await retryRename(to, previous);
@@ -3233,15 +3727,15 @@ async function replaceHookCopy(from, to) {
       if (error.code !== "ENOENT") throw error;
     }
     await retryRename(staged, to);
-    if (moved) await rm7(previous, { recursive: true, force: true }).catch(() => void 0);
+    if (moved) await rm9(previous, { recursive: true, force: true }).catch(() => void 0);
   } finally {
-    await rm7(staged, { recursive: true, force: true }).catch(() => void 0);
+    await rm9(staged, { recursive: true, force: true }).catch(() => void 0);
   }
 }
 async function retryRename(from, to) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await rename8(from, to);
+      await rename10(from, to);
       return;
     } catch (error) {
       const code = error.code;
@@ -3256,7 +3750,7 @@ var PLUGIN_STATE_FILE = "notched.plugin.json";
 var PLUGIN_STATE_SCHEMA = "notched.plugin/1";
 async function readPluginState(environment) {
   try {
-    const value = JSON.parse(await readFile17(join18(notchedHome(environment), PLUGIN_STATE_FILE), "utf8"));
+    const value = JSON.parse(await readFile21(join21(notchedHome(environment), PLUGIN_STATE_FILE), "utf8"));
     if (!(value?.schema === PLUGIN_STATE_SCHEMA && typeof value.keyInPluginSettings === "boolean" && typeof value.pluginRoot === "string" && typeof value.seenAt === "string")) return void 0;
     const pluginSettings = Array.isArray(value.pluginSettings) ? value.pluginSettings.filter((item) => typeof item === "string") : value.keyInPluginSettings ? ["OPENROUTER_API_KEY"] : [];
     return { ...value, pluginSettings };
@@ -3276,9 +3770,9 @@ function sourceWithPlugin(source, variable, state) {
 var FILE_TOOLS = Object.keys(FILE_TOOL_PATH_FIELDS);
 
 // ../../packages/adapters/claude-code/src/symbols.ts
-import { execFile as execFile3 } from "node:child_process";
-import { promisify as promisify3 } from "node:util";
-var run3 = promisify3(execFile3);
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+var run4 = promisify4(execFile4);
 
 // ../../packages/adapters/claude-code/src/editionSetup.ts
 var DEFAULT_RULE_ACTIONS = {
@@ -3291,9 +3785,9 @@ var DEFAULT_RULE_ACTIONS = {
 };
 
 // ../../packages/adapters/claude-code/src/installedHookEditions.ts
-import { spawn } from "node:child_process";
-import { existsSync as existsSync3 } from "node:fs";
-import { join as join19 } from "node:path";
+import { spawn as spawn2 } from "node:child_process";
+import { existsSync as existsSync4 } from "node:fs";
+import { join as join22 } from "node:path";
 var SCHEMA = "notched.hook-edition-check/1";
 var TIMEOUT_MS = 15e3;
 function editionKey(profileId, version, editionId2) {
@@ -3306,27 +3800,27 @@ function cannotRunLine(view3, profileId, version, editionId2) {
   return check.runs ? void 0 : `Claude Code can't run this Profile here: ${check.reason ?? "no reason given"}`;
 }
 async function connectedHookFile(environment) {
-  const installed = join19(installedHookDir(environment), INSTALLED_HOOK_FILE);
-  if (existsSync3(installed)) return installed;
+  const installed = join22(installedHookDir(environment), INSTALLED_HOOK_FILE);
+  if (existsSync4(installed)) return installed;
   const plugin = await readPluginState(environment);
-  const fromPlugin = plugin ? join19(plugin.pluginRoot, "apps", "claude-code-hook", "dist", "hook.mjs") : void 0;
-  return fromPlugin && existsSync3(fromPlugin) ? fromPlugin : void 0;
+  const fromPlugin = plugin ? join22(plugin.pluginRoot, "apps", "claude-code-hook", "dist", "hook.mjs") : void 0;
+  return fromPlugin && existsSync4(fromPlugin) ? fromPlugin : void 0;
 }
 async function askInstalledHookEditions(input, environment = process.env) {
   const hook = await connectedHookFile(environment);
   if (!hook) {
     return { state: "not-installed", message: "Notched is not connected to Claude Code on this machine, so no Profile runs there yet.", editions: [] };
   }
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     let settled = false;
     const finish = (view3) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve14(view3);
+      resolve15(view3);
     };
     const failed = (reason) => ({ state: "failed", message: `Notched could not ask Claude Code's hook which Profiles it runs: ${reason}`, editions: [] });
-    const child = spawn(process.execPath, [hook, "--check-editions"], { env: { ...environment, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn2(process.execPath, [hook, "--check-editions"], { env: { ...environment, ELECTRON_RUN_AS_NODE: "1" }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -3357,8 +3851,28 @@ async function askInstalledHookEditions(input, environment = process.env) {
   });
 }
 
+// src/mistakesView.ts
+var mistakeRoutes = async (url, method, _request, response, helpers) => {
+  if (url.pathname !== "/api/mistakes") return false;
+  if (method !== "GET") helpers.fail(405, "Method not allowed.");
+  const all = await readMistakes();
+  helpers.sendJson(response, 200, { total: all.length, open: all.filter((item) => item.state === "open").length, groups: groupMistakes(all) });
+  return true;
+};
+
+// src/projectNotesView.ts
+import { basename as basename2 } from "node:path";
+
+// src/receiptsList.ts
+import { readdir as readdir8, stat as stat6 } from "node:fs/promises";
+import { join as join27, resolve as resolve9 } from "node:path";
+
+// src/runDetail.ts
+import { readFile as readFile24, readdir as readdir7, realpath as realpath2, stat as stat5 } from "node:fs/promises";
+import { isAbsolute as isAbsolute2, join as join25, relative as relative3, resolve as resolve8, sep as sep2 } from "node:path";
+
 // ../../packages/receipts/src/create.ts
-import { createHash as createHash7, randomUUID as randomUUID7, timingSafeEqual } from "node:crypto";
+import { createHash as createHash9, randomUUID as randomUUID9, timingSafeEqual } from "node:crypto";
 
 // ../../packages/receipts/src/schema.ts
 var SHA2562 = /^sha256:[0-9a-f]{64}$/;
@@ -3663,7 +4177,7 @@ function verifyLocalReceipt(envelope) {
     if (!match) return invalid("Receipt integrity digest is malformed.");
     const validation = validateReceiptContent(receipt);
     if (!validation.receipt) return invalid(`Receipt content does not match the ${receipt.schemaVersion} schema: ${validation.errors.join(" ")}`);
-    const actual = createHash7("sha256").update(canonicalizeJson(receipt), "utf8").digest();
+    const actual = createHash9("sha256").update(canonicalizeJson(receipt), "utf8").digest();
     const expected = Buffer.from(match[1], "hex");
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
       return invalid("Receipt content hash does not match the stored digest.");
@@ -3884,7 +4398,7 @@ var ENVELOPE_V2_SPEC = {
 
 // ../../packages/receipts/src/v2/validate.ts
 function checkSpec(value, spec, path, lenient, out) {
-  const unknown = (what) => lenient ? out.notUnderstood.push(what) : out.errors.push(`${what} is not part of this receipt format.`);
+  const unknown = (what2) => lenient ? out.notUnderstood.push(what2) : out.errors.push(`${what2} is not part of this receipt format.`);
   switch (spec.t) {
     case "string": {
       if (typeof value !== "string" || value.trim() === "") return void out.errors.push(`${path} must be a non-empty string.`);
@@ -4034,7 +4548,7 @@ function isPlainObject3(value) {
 }
 
 // ../../packages/receipts/src/v2/envelope.ts
-import { createHash as createHash8, createHmac, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash10, createHmac, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 function signatureStatement(digest, signature) {
   return new TextEncoder().encode(canonicalizeJson({
     type: SIGNATURE_STATEMENT_TYPE,
@@ -4057,7 +4571,7 @@ async function verifyReceiptV2(envelope, options = {}) {
     if (shape.errors.length > 0) return failed(`The envelope is malformed: ${shape.errors.join(" ")}`, shape.errors);
     const integrity = envelope.integrity;
     const expected = Buffer.from(integrity.digest.slice("sha256:".length), "hex");
-    const actual = createHash8("sha256").update(canonicalizeJson(receipt), "utf8").digest();
+    const actual = createHash10("sha256").update(canonicalizeJson(receipt), "utf8").digest();
     const matches = expected.length === actual.length && timingSafeEqual2(expected, actual);
     const signatures = [];
     for (const signature of envelope.signatures) {
@@ -4093,13 +4607,21 @@ var LIMITATION_CODES = [
   { code: "no-task-requirements", meaning: "The run had no to-dos to hold the agent to; only the checks were gated.", match: /^This run has no Task Requirements/ },
   { code: "advisory-todos", meaning: "To-dos were planned as guidance; the gate did not hold the agent to them.", match: /(to-do\(s\) were|to-dos? (was|were)) planned as guidance/ },
   { code: "requirement-waived", meaning: "The agent waived a requirement as out of scope; not verified.", match: /^Requirement '.+' was waived by the builder/ },
+  { code: "requirement-replaced", meaning: "A later message of the user changed a to-do, so a newer one took its place; a model judged that it did (added 2026-12-24).", match: /^Requirement '.+' was replaced by '/ },
   { code: "report-problem", meaning: "The agent's requirement report was missing, invalid, or waived everything.", match: /^(No requirement report found|The requirement report at .+ was rejected|Every requirement was reported OUT_OF_SCOPE)/ },
   { code: "prompt-not-recorded", meaning: "The prompt text is not in the receipt.", match: /^The prompt text is not recorded/ },
   { code: "planned-in-background", meaning: "Council planned while the agent worked: its to-dos reached the agent after it started, or not at all.", match: /^Council planned this run in the background/ },
   { code: "triage-said-no-change", meaning: "Council's triage judged the prompt as asking for no change, yet files changed.", match: /^Council's triage judged this prompt as asking for no project change/ },
   { code: "checks-not-run", meaning: "The project's checks were not run at the stop.", match: /^(This (?:Profile|edition) does not run the project's checks|No checks were run)/ },
+  { code: "skipped-by-user", meaning: "The user left Notched out of this message: nothing was planned, watched or checked (added 2026-12-23).", match: /^The user left Notched out of this message/ },
+  { code: "hook-missed", meaning: "Notched's own hook failed or timed out during the run, so it did not watch those moments (added 2026-12-23).", match: /^Notched's own hook failed or ran out of time/ },
   { code: "checks-reused", meaning: "A check was not run again: its PASS on a byte-identical working tree was reused.", match: /^Not run again: / },
+  { code: "tests-removed", meaning: "Test files that existed when the run started were gone at the stop (added 2026-12-22).", match: /^Test files were removed during this run/ },
+  { code: "tests-switched-off", meaning: "Tests were skipped, narrowed with .only, removed, or left with fewer assertions inside files that are still there (added 2026-12-22).", match: /^Tests were switched off during this run/ },
+  { code: "checks-changed", meaning: "A check that was there when the run started was changed to run something else, or removed, or a script or test-runner setting it runs from was changed (added 2026-12-22).", match: /^(?:Check commands were changed or removed|Files the checks run from were changed) during this run/ },
   { code: "checks-detected", meaning: "The project has no check config; Notched ran checks it found in the project's files.", match: /^The project has no .+, so Notched ran the checks it found/ },
+  { code: "weak-change-detection", meaning: "Git did not cover the whole project, so changes were seen in one repository below it or from files' sizes and times (added 2026-12-23).", match: /^(Git is only in |Notched could not use git here)/ },
+  { code: "changes-not-seen", meaning: "Notched could not tell which files changed in the run, so a reviewer saw no changes (added 2026-12-23).", match: /^Notched could not see which files changed/ },
   { code: "not-checked", meaning: "Notched did not check this run at all; the text says why (as the outcome's reason does).", match: /^Not checked:/ },
   // Split from not-checked on 2026-12-04, before any release: a not-checked receipt carried both sentences under one code.
   { code: "nothing-verified", meaning: "No check ran and no result in the receipt was verified.", match: /^Nobody ran the project's checks/ },
@@ -4122,8 +4644,8 @@ function limitationCode(text4) {
 }
 
 // src/finalReview.ts
-import { readFile as readFile18, readdir as readdir4 } from "node:fs/promises";
-import { join as join20 } from "node:path";
+import { readFile as readFile22, readdir as readdir5 } from "node:fs/promises";
+import { join as join23 } from "node:path";
 var FINAL_REVIEW_SCHEMA = "notched.claude-code.final-review/1";
 var MAX_RECORD_BYTES2 = 512 * 1024;
 var MAX_ATTEMPTS2 = 100;
@@ -4233,10 +4755,10 @@ function parseAttempt(value, expectedAttempt, runId) {
 }
 async function readFinalReviews(stateDir, runId) {
   if (!RUN_ID.test(runId)) return { state: "missing", attempts: [], invalid: [] };
-  const dir = join20(stateDir, "supervisor");
+  const dir = join23(stateDir, "supervisor");
   let names;
   try {
-    names = (await readdir4(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && name.endsWith(".json")).sort();
+    names = (await readdir5(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && name.endsWith(".json")).sort();
   } catch {
     return { state: "missing", attempts: [], invalid: [] };
   }
@@ -4251,7 +4773,7 @@ async function readFinalReviews(stateDir, runId) {
     }
     let text4;
     try {
-      const info = await readFile18(join20(dir, name), "utf8");
+      const info = await readFile22(join23(dir, name), "utf8");
       text4 = info;
     } catch {
       invalid2.push({ file: name, errors: ["The review record could not be read."] });
@@ -4280,14 +4802,14 @@ async function readFinalReviews(stateDir, runId) {
 }
 
 // src/feedback.ts
-import { appendFile as appendFile3, lstat as lstat2, mkdir as mkdir16, readFile as readFile19, readdir as readdir5, realpath } from "node:fs/promises";
-import { join as join21, relative as relative2, sep } from "node:path";
+import { appendFile as appendFile4, lstat as lstat2, mkdir as mkdir19, readFile as readFile23, readdir as readdir6, realpath } from "node:fs/promises";
+import { join as join24, relative as relative2, sep } from "node:path";
 var FEEDBACK_SCHEMA = "notched.feedback/1";
-var FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review"];
+var FEEDBACK_KINDS = ["gate-block", "live-block", "live-nudge", "final-review", "asked-for"];
 var FEEDBACK_VERDICTS = ["right", "wrong"];
 var MAX_NOTE = 500;
 var MAX_LINES = 2e3;
-var MAX_FILE_BYTES = 2 * 1024 * 1024;
+var MAX_FILE_BYTES2 = 2 * 1024 * 1024;
 var RUN_ID2 = /^[A-Za-z0-9_-]{1,128}$/;
 var ISO_UTC2 = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
 function isRecord6(value) {
@@ -4305,7 +4827,7 @@ function view2(value) {
   if (value["schema"] !== FEEDBACK_SCHEMA) return { answer: null, error: `schema must be '${FEEDBACK_SCHEMA}'.` };
   if (typeof value["runId"] !== "string" || !RUN_ID2.test(value["runId"])) return { answer: null, error: "runId is not a valid run id." };
   const kind = value["kind"];
-  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review." };
+  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) return { answer: null, error: "kind is not one of gate-block, live-block, live-nudge, final-review, asked-for." };
   const verdict = value["verdict"];
   if (verdict !== "right" && verdict !== "wrong") return { answer: null, error: "verdict must be right or wrong." };
   if (!isIso(value["at"])) return { answer: null, error: "at must be an ISO UTC timestamp." };
@@ -4326,7 +4848,7 @@ function view2(value) {
     if (kind === "final-review" && (typeof requirementId !== "string" || requirementId.trim().length === 0 || requirementId.length > 200)) {
       return { answer: null, error: "A final-review answer needs a non-empty requirementId (200 characters or fewer)." };
     }
-    if (kind === "gate-block" && requirementId !== void 0) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
+    if ((kind === "gate-block" || kind === "asked-for") && requirementId !== void 0) return { answer: null, error: "A Stop-gate answer does not carry a requirementId." };
   }
   const answer = {
     key: "",
@@ -4348,13 +4870,13 @@ async function readFeedback(projectRoot) {
   const latest = /* @__PURE__ */ new Map();
   let dir;
   try {
-    dir = join21(await realpath(projectRoot), ".notched", "feedback");
+    dir = join24(await realpath(projectRoot), ".notched", "feedback");
   } catch {
     return { answers: [], invalid: invalid2 };
   }
   let names;
   try {
-    names = (await readdir5(dir)).filter((name) => name.endsWith(".jsonl")).sort();
+    names = (await readdir6(dir)).filter((name) => name.endsWith(".jsonl")).sort();
   } catch {
     return { answers: [], invalid: invalid2 };
   }
@@ -4366,12 +4888,12 @@ async function readFeedback(projectRoot) {
     }
     let text4;
     try {
-      const info = await lstat2(join21(dir, name));
-      if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_FILE_BYTES) {
+      const info = await lstat2(join24(dir, name));
+      if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_FILE_BYTES2) {
         invalid2.push({ file: name, line: 0, error: "The feedback file is not a regular file of a readable size." });
         continue;
       }
-      text4 = await readFile19(join21(dir, name), "utf8");
+      text4 = await readFile23(join24(dir, name), "utf8");
     } catch {
       invalid2.push({ file: name, line: 0, error: "The feedback file could not be read." });
       continue;
@@ -4433,20 +4955,20 @@ async function appendFeedback(projectRoot, input) {
   };
   answer.key = feedbackKey(answer);
   const root = await realpath(projectRoot);
-  const notched = join21(root, ".notched");
+  const notched = join24(root, ".notched");
   const existing = await lstat2(notched).catch(() => void 0);
   if (existing?.isSymbolicLink()) throw new Error(".notched is a symlink; refusing to write feedback through it.");
   if (existing && !existing.isDirectory()) throw new Error(".notched is not a directory; refusing to write feedback.");
-  const dir = join21(notched, "feedback");
-  await mkdir16(dir, { recursive: true });
+  const dir = join24(notched, "feedback");
+  await mkdir19(dir, { recursive: true });
   const dirReal = await realpath(dir);
   const rel = relative2(root, dirReal);
   if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith(sep)) throw new Error("The feedback directory resolves outside the project root.");
-  const file = join21(dirReal, `${input.runId}.jsonl`);
+  const file = join24(dirReal, `${input.runId}.jsonl`);
   const fileInfo = await lstat2(file).catch(() => void 0);
   if (fileInfo?.isSymbolicLink()) throw new Error("The feedback file is a symlink; refusing to write through it.");
   if (fileInfo && !fileInfo.isFile()) throw new Error("The feedback file is not a regular file.");
-  if (fileInfo && fileInfo.size > MAX_FILE_BYTES) throw new Error("The feedback file is too large to append to safely.");
+  if (fileInfo && fileInfo.size > MAX_FILE_BYTES2) throw new Error("The feedback file is too large to append to safely.");
   const line = `${JSON.stringify({
     schema: FEEDBACK_SCHEMA,
     runId: answer.runId,
@@ -4460,11 +4982,11 @@ async function appendFeedback(projectRoot, input) {
     ...answer.requirementId !== null ? { requirementId: answer.requirementId } : {}
   })}
 `;
-  await appendFile3(file, line, "utf8");
+  await appendFile4(file, line, "utf8");
   return answer;
 }
 function feedbackSummary(answers, windowStart) {
-  const inWindow = answers.filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
+  const inWindow = answers.filter((answer) => answer.kind !== "asked-for").filter((answer) => windowStart === null || Date.parse(answer.at) >= windowStart);
   const byKind = FEEDBACK_KINDS.map((kind) => {
     const items = inWindow.filter((answer) => answer.kind === kind);
     return { kind, answered: items.length, wrong: items.filter((answer) => answer.verdict === "wrong").length };
@@ -4481,7 +5003,7 @@ var RUN_ID3 = /^[A-Za-z0-9_-]{1,128}$/;
 var VERDICTS = /* @__PURE__ */ new Set(["PASS", "FAIL", "UNKNOWN", "SKIPPED"]);
 async function resolveStateDir(projectRoot) {
   const rootReal = await realpath2(projectRoot);
-  const stateDir = join22(rootReal, ".notched", "claude-code");
+  const stateDir = join25(rootReal, ".notched", "claude-code");
   const stateReal = await realpath2(stateDir);
   if (!within(rootReal, stateReal)) throw new Error("The Claude Code state directory resolves outside the project root.");
   return stateReal;
@@ -4514,10 +5036,14 @@ function readGate(value) {
       lastVerdict,
       reasons: [...reasons],
       receiptPath: typeof receiptPath === "string" ? receiptPath : null,
-      repeats: typeof repeats === "number" ? repeats : null
+      repeats: typeof repeats === "number" ? repeats : null,
+      caught: Array.isArray(value["caught"]) ? value["caught"].filter(isCaughtItem) : []
     },
     errors: []
   };
+}
+function isCaughtItem(value) {
+  return isRecord7(value) && ["tests-removed", "tests-switched-off", "checks-changed"].includes(value["kind"]) && Array.isArray(value["names"]) && value["names"].length > 0 && value["names"].every((name) => typeof name === "string") && Number.isSafeInteger(value["count"]) && Number.isSafeInteger(value["attempt"]) && value["attempt"] > 0;
 }
 function readSetup(value) {
   if (!isRecord7(value)) return null;
@@ -4543,15 +5069,15 @@ function readSetup(value) {
 var RECEIPT_ATTEMPT = /\.attempt-(\d+)\.receipt\.json$/;
 var receiptListings = /* @__PURE__ */ new Map();
 async function receiptNames(dir) {
-  const { mtimeMs } = await stat2(dir);
+  const { mtimeMs } = await stat5(dir);
   const cached = receiptListings.get(dir);
   if (cached && cached.mtimeMs === mtimeMs) return cached.names;
-  const names = await readdir6(dir);
+  const names = await readdir7(dir);
   receiptListings.set(dir, { mtimeMs, names });
   return names;
 }
 async function readAttempts(stateDir, runId) {
-  const dir = join22(stateDir, "receipts");
+  const dir = join25(stateDir, "receipts");
   let names;
   try {
     names = (await receiptNames(dir)).filter((name) => name.startsWith(`${runId}.attempt-`) && RECEIPT_ATTEMPT.test(name)).sort();
@@ -4565,7 +5091,7 @@ async function readAttempts(stateDir, runId) {
     if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
     let verdict = null;
     try {
-      const text4 = await readFile20(join22(dir, name), "utf8");
+      const text4 = await readFile24(join25(dir, name), "utf8");
       const parsed = JSON.parse(text4);
       const receipt = isRecord7(parsed) && isRecord7(parsed["receipt"]) ? parsed["receipt"] : void 0;
       const gate = receipt && isRecord7(receipt["gate"]) ? receipt["gate"] : void 0;
@@ -4663,23 +5189,23 @@ function readReceiptChecks(receipt) {
   return checks;
 }
 var ABANDONED_AFTER_MS = 6 * 60 * 60 * 1e3;
-function lastActivity(run4) {
-  const times = [run4.startedAt];
-  if (Array.isArray(run4.continuedAt)) {
-    for (const item of run4.continuedAt) if (typeof item === "string") times.push(item);
+function lastActivity(run5) {
+  const times = [run5.startedAt];
+  if (Array.isArray(run5.continuedAt)) {
+    for (const item of run5.continuedAt) if (typeof item === "string") times.push(item);
   }
-  if (Array.isArray(run4.messages)) {
-    for (const item of run4.messages) if (isRecord7(item) && typeof item.at === "string") times.push(item.at);
+  if (Array.isArray(run5.messages)) {
+    for (const item of run5.messages) if (isRecord7(item) && typeof item.at === "string") times.push(item.at);
   }
   return Math.max(...times.map((time2) => Date.parse(time2)).filter((value) => Number.isFinite(value)));
 }
 async function readRunDetail(projectRoot, runId) {
   if (!RUN_ID3.test(runId)) throw new Error("runId is not a valid run id.");
   const stateDir = await resolveStateDir(projectRoot);
-  const run4 = await new RunStore(stateDir).loadRun(runId);
-  if (!run4) throw new Error(`No run '${runId}' was found in this project's Claude Code state.`);
+  const run5 = await new RunStore(stateDir).loadRun(runId);
+  if (!run5) throw new Error(`No run '${runId}' was found in this project's Claude Code state.`);
   const council = await readCouncilRecord(stateDir, runId);
-  const requirements = Array.isArray(run4.requirements) ? run4.requirements.map((item) => ({ id: item.id, description: item.description })) : [];
+  const requirements = Array.isArray(run5.requirements) ? run5.requirements.map((item) => ({ id: item.id, description: item.description })) : [];
   const report = await readRequirementReport(stateDir, runId, requirements);
   const reported = new Map(report.state === "ok" ? report.results.map((result2) => [result2.requirementId, result2]) : []);
   const reportRows = requirements.map((requirement) => {
@@ -4693,7 +5219,7 @@ async function readRunDetail(projectRoot, runId) {
       reportedByAgent: false
     };
   });
-  const { gate, errors: gateErrors } = readGate(run4.gate);
+  const { gate, errors: gateErrors } = readGate(run5.gate);
   let receipt = null;
   if (gate?.receiptPath) {
     try {
@@ -4701,7 +5227,7 @@ async function readRunDetail(projectRoot, runId) {
       let verification = null;
       let checks = [];
       if (resolved.exists) {
-        const content = await readFile20(resolved.absolute, "utf8");
+        const content = await readFile24(resolved.absolute, "utf8");
         const verified = await verifyEnvelope(content);
         verification = verified.verification;
         checks = verified.checks;
@@ -4711,27 +5237,27 @@ async function readRunDetail(projectRoot, runId) {
       receipt = { path: gate.receiptPath, exists: false, verification: { valid: false, reason: error instanceof Error ? error.message : String(error) }, checks: [] };
     }
   }
-  const endedAt = typeof run4.endedAt === "string" ? run4.endedAt : null;
+  const endedAt = typeof run5.endedAt === "string" ? run5.endedAt : null;
   const end = endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
   const [attempts, finalReview, feedback] = await Promise.all([
-    readAttempts(stateDir, run4.runId),
-    readFinalReviews(stateDir, run4.runId),
-    readRunFeedback(projectRoot, run4.runId)
+    readAttempts(stateDir, run5.runId),
+    readFinalReviews(stateDir, run5.runId),
+    readRunFeedback(projectRoot, run5.runId)
   ]);
   return {
-    runId: run4.runId,
-    flowId: run4.flowId,
-    sessionId: run4.sessionId,
-    status: run4.status,
-    startedAt: run4.startedAt,
+    runId: run5.runId,
+    flowId: run5.flowId,
+    sessionId: run5.sessionId,
+    status: run5.status,
+    startedAt: run5.startedAt,
     endedAt,
-    endReason: typeof run4.endReason === "string" ? run4.endReason : null,
-    durationMs: Math.max(0, Date.parse(end) - Date.parse(run4.startedAt)),
-    prompt: { sha256: run4.prompt.sha256, length: run4.prompt.length, shortHash: `${run4.prompt.sha256.slice(0, 19)}\u2026` },
+    endReason: typeof run5.endReason === "string" ? run5.endReason : null,
+    durationMs: Math.max(0, Date.parse(end) - Date.parse(run5.startedAt)),
+    prompt: { sha256: run5.prompt.sha256, length: run5.prompt.length, shortHash: `${run5.prompt.sha256.slice(0, 19)}\u2026` },
     requirements,
-    planProblem: typeof run4.planProblem === "string" ? run4.planProblem : null,
-    setup: readSetup(run4.setup),
-    setupProblem: typeof run4.setupProblem === "string" && run4.setupProblem.trim().length > 0 ? run4.setupProblem : null,
+    planProblem: typeof run5.planProblem === "string" ? run5.planProblem : null,
+    setup: readSetup(run5.setup),
+    setupProblem: typeof run5.setupProblem === "string" && run5.setupProblem.trim().length > 0 ? run5.setupProblem : null,
     council,
     report,
     reportRows,
@@ -4741,30 +5267,30 @@ async function readRunDetail(projectRoot, runId) {
     attempts,
     finalReview,
     feedback,
-    continuedAt: Array.isArray(run4.continuedAt) ? run4.continuedAt.filter((item) => typeof item === "string") : [],
-    abandoned: run4.status === "active" && Date.now() - lastActivity(run4) > ABANDONED_AFTER_MS,
-    messages: Array.isArray(run4.messages) ? run4.messages.flatMap((item) => isRecord7(item) && typeof item.at === "string" ? [{ at: item.at, added: Array.isArray(item.requirementIds) ? item.requirementIds.length : 0 }] : []) : []
+    continuedAt: Array.isArray(run5.continuedAt) ? run5.continuedAt.filter((item) => typeof item === "string") : [],
+    abandoned: run5.status === "active" && Date.now() - lastActivity(run5) > ABANDONED_AFTER_MS,
+    messages: Array.isArray(run5.messages) ? run5.messages.flatMap((item) => isRecord7(item) && typeof item.at === "string" ? [{ at: item.at, added: Array.isArray(item.requirementIds) ? item.requirementIds.length : 0 }] : []) : []
   };
 }
 async function readReceiptFile(projectRoot, receiptPath) {
   const resolved = await resolveReceiptFile(projectRoot, receiptPath);
   if (!resolved.exists) throw new Error("The recorded receipt file does not exist.");
-  const content = await readFile20(resolved.absolute, "utf8");
+  const content = await readFile24(resolved.absolute, "utf8");
   const verified = await verifyEnvelope(content);
   return { path: receiptPath, content, verification: verified.verification, checks: verified.checks };
 }
 
 // src/library.ts
-import { existsSync as existsSync4 } from "node:fs";
-import { dirname as dirname9, join as join23 } from "node:path";
+import { existsSync as existsSync5 } from "node:fs";
+import { dirname as dirname9, join as join26 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 var HERE = dirname9(fileURLToPath3(import.meta.url));
 function builtInLibraryDir2() {
   const candidates = [
-    join23(HERE, "..", "library"),
-    join23(HERE, "..", "..", "..", "packages", "profiles", "library")
+    join26(HERE, "..", "library"),
+    join26(HERE, "..", "..", "..", "packages", "profiles", "library")
   ];
-  return candidates.find((path) => existsSync4(path));
+  return candidates.find((path) => existsSync5(path));
 }
 function listedLibrary() {
   const builtInDir = builtInLibraryDir2();
@@ -4794,7 +5320,7 @@ function editionForSelection(selection, entries) {
 }
 
 // src/modelCalls.ts
-import { readFile as readFile21 } from "node:fs/promises";
+import { readFile as readFile25 } from "node:fs/promises";
 var count = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
 var amount = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 var text3 = (value) => typeof value === "string" ? value : "";
@@ -4811,7 +5337,7 @@ async function readRunModelCalls(projectRoot, receipts) {
     try {
       const resolved = await resolveReceiptFile(projectRoot, path);
       if (!resolved.exists) continue;
-      parsed = JSON.parse(await readFile21(resolved.absolute, "utf8"));
+      parsed = JSON.parse(await readFile25(resolved.absolute, "utf8"));
     } catch {
       view3.unreadable.push(path);
       continue;
@@ -4920,7 +5446,7 @@ async function knownProjects(currentRoot) {
     if (keys.has(key2)) continue;
     keys.add(key2);
     try {
-      if (!(await stat3(candidate.path)).isDirectory()) continue;
+      if (!(await stat6(candidate.path)).isDirectory()) continue;
     } catch {
       continue;
     }
@@ -4944,6 +5470,7 @@ async function listReceiptRows(projects, period) {
   const days = PERIODS[period];
   const since = days === null ? 0 : Date.now() - days * 864e5;
   const library = await listedLibrary();
+  const chickens = await showChicken();
   const rows = [];
   for (const project of projects) {
     let stateDir;
@@ -4952,13 +5479,13 @@ async function listReceiptRows(projects, period) {
     } catch {
       continue;
     }
-    const files = await readdir7(join24(stateDir, "runs")).catch(() => []);
+    const files = await readdir8(join27(stateDir, "runs")).catch(() => []);
     const dated = [];
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
       const runId = file.slice(0, -5);
       if (!RUN_ID4.test(runId)) continue;
-      const info = await stat3(join24(stateDir, "runs", file)).catch(() => null);
+      const info = await stat6(join27(stateDir, "runs", file)).catch(() => null);
       if (info && info.mtimeMs >= since) dated.push({ runId, time: info.mtimeMs });
     }
     dated.sort((a, b) => b.time - a.time);
@@ -4973,7 +5500,9 @@ async function listReceiptRows(projects, period) {
       const receiptPath = await receiptFor(project.path, detail);
       const outcome = receiptPath ? await receiptOutcome(project.path, receiptPath) : null;
       const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries).editionName : null;
+      const chicken = chickens ? chickenFor(detail, outcome?.verdict ?? null) : null;
       rows.push({
+        ...chicken ? { chicken } : {},
         project: project.path,
         projectName: project.name,
         runId,
@@ -5019,7 +5548,7 @@ async function receiptOutcome(projectRoot, receiptPath) {
     const outcome = receipt["outcome"];
     const notChecked = outcome?.kind === "not-checked";
     const limitations = [...new Set(codedLimitations(receipt["limitations"]).map((item) => item.code))];
-    return { verdict, notChecked, reason: notChecked ? plainNotChecked(typeof outcome?.reason === "string" ? outcome.reason : "") : null, limitations };
+    return { verdict, notChecked, reason: limitations.includes("skipped-by-user") ? "You left Notched out of this message." : notChecked ? plainNotChecked(typeof outcome?.reason === "string" ? outcome.reason : "") : null, limitations };
   } catch {
     return { verdict: null, notChecked: false, reason: null, limitations: [] };
   }
@@ -5028,7 +5557,7 @@ function plainNotChecked(reason) {
   const words = {
     "no-change": "Nothing changed, so there was nothing to check.",
     "no-checks": "No checks were found in this project, so Notched could not check the work.",
-    "no-gate-step": "This Profile has no final check.",
+    "no-gate-step": "This run had no final check.",
     "session-ended": "The session ended before the agent stopped, so Notched never checked.",
     superseded: "A new prompt started before this one was checked."
   };
@@ -5245,14 +5774,14 @@ var projectNotesRoutes = async (url, method, request, response, helpers) => {
 import { createServer } from "node:http";
 
 // src/hostedAccount.ts
-import { spawn as spawn2 } from "node:child_process";
-import { createHash as createHash9, randomBytes } from "node:crypto";
+import { spawn as spawn3 } from "node:child_process";
+import { createHash as createHash11, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
-import { join as join28 } from "node:path";
+import { join as join32 } from "node:path";
 
 // ../../packages/models/src/env.ts
-import { readFile as readFile23 } from "node:fs/promises";
-import { join as join25, resolve as resolve10 } from "node:path";
+import { readFile as readFile27 } from "node:fs/promises";
+import { join as join28, resolve as resolve10 } from "node:path";
 var PROVIDER_SETTINGS = [
   "OPENROUTER_API_KEY",
   "OPENAI_API_KEY",
@@ -5286,13 +5815,13 @@ async function collectProviderEnvironment(projectRoot, environment) {
   }
   if (!projectRoot) return { values, sources };
   await readEnvFile(resolve10(projectRoot, ".env.local"), values, sources, "project", "project .env.local");
-  await readEnvFile(join25(notchedHome(environment), ".env.local"), values, sources, "machine", "Notched's per-machine .env.local");
+  await readEnvFile(join28(notchedHome(environment), ".env.local"), values, sources, "machine", "Notched's per-machine .env.local");
   return { values, sources };
 }
 async function readEnvFile(path, result2, sources, source, label) {
   let contents;
   try {
-    contents = await readFile23(path, "utf8");
+    contents = await readFile27(path, "utf8");
   } catch (error) {
     if (isMissing(error)) return;
     throw new Error(`Could not load provider settings from ${label}.`);
@@ -5332,6 +5861,7 @@ var OpenRouterProvider = class {
         model: input.model,
         messages: input.messages,
         max_tokens: input.maxOutputTokens,
+        ...input.thinking ? { reasoning: { effort: input.thinking } } : {},
         ...(this.options.routing ?? "latency") === "default" ? {} : { provider: { sort: this.options.routing ?? "latency" } },
         ...input.jsonSchema ? { response_format: { type: "json_schema", json_schema: { name: input.jsonSchema.name, strict: input.jsonSchema.strict ?? true, schema: input.jsonSchema.schema } } } : {}
       })
@@ -5570,8 +6100,8 @@ function clip(value, max = 60) {
   return value.length > max ? `${value.slice(0, max)}\u2026` : value;
 }
 function sleep(ms) {
-  return new Promise((resolve14) => {
-    setTimeout(resolve14, ms).unref();
+  return new Promise((resolve15) => {
+    setTimeout(resolve15, ms).unref();
   });
 }
 
@@ -5829,12 +6359,31 @@ function providerReady(id, env) {
 }
 
 // src/modelSettings.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
-import { chmod, mkdir as mkdir18, readFile as readFile28, rename as rename9, rm as rm9, writeFile as writeFile16 } from "node:fs/promises";
-import { join as join27 } from "node:path";
+import { randomUUID as randomUUID10 } from "node:crypto";
+import { chmod, mkdir as mkdir22, readFile as readFile33, rename as rename11, rm as rm11, writeFile as writeFile20 } from "node:fs/promises";
+import { join as join31 } from "node:path";
 
 // ../../packages/council/src/config.ts
-import { readFile as readFile24 } from "node:fs/promises";
+import { readFile as readFile29 } from "node:fs/promises";
+
+// ../../packages/council/src/thinking.ts
+import { mkdir as mkdir20, readFile as readFile28, writeFile as writeFile18 } from "node:fs/promises";
+import { dirname as dirname10, join as join29 } from "node:path";
+var PLANNER_THINKING_FILE = "notched.thinking.json";
+var PLANNER_THINKING_SCHEMA = "notched.thinking/1";
+function plannerThinkingPath(environment = process.env) {
+  return join29(notchedHome(environment), PLANNER_THINKING_FILE);
+}
+async function readPlannerThinking(environment = process.env) {
+  try {
+    const value = JSON.parse(await readFile28(plannerThinkingPath(environment), "utf8"));
+    if (typeof value === "object" && value !== null && value.schema === PLANNER_THINKING_SCHEMA && value.planners === "low") return "low";
+  } catch {
+  }
+  return "normal";
+}
+
+// ../../packages/council/src/config.ts
 var HOSTED_KIND_ERROR = (field) => `${field} must be fast, balanced or strong on Notched Hosted, which picks the model itself.`;
 var COUNCIL_CONFIG_FILE = "notched.council.json";
 var MEMBERS = ["judge", "pragmatist", "visionary"];
@@ -5843,7 +6392,7 @@ var MODEL_ID2 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
 async function loadCouncilConfig(projectRoot, options = {}) {
   const found = findConfigFile(projectRoot, COUNCIL_CONFIG_FILE);
   if (!found) throw Object.assign(new Error(`No ${COUNCIL_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
-  let value = JSON.parse(await readFile24(found.path, "utf8"));
+  let value = JSON.parse(await readFile29(found.path, "utf8"));
   const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
   if (own?.council !== void 0) {
     const base = validateCouncilSettings(value);
@@ -5854,7 +6403,7 @@ async function loadCouncilConfig(projectRoot, options = {}) {
   }
   const parsed = validateCouncilConfig(value);
   if (!parsed.config) throw new Error(`Invalid ${COUNCIL_CONFIG_FILE}: ${parsed.errors.join(" ")}`);
-  return parsed.config;
+  return await readPlannerThinking() === "low" ? { ...parsed.config, thinking: "low" } : parsed.config;
 }
 function validateCouncilConfig(value) {
   const parsed = validateCouncilSettings(value);
@@ -6025,14 +6574,15 @@ function requirementSchema(name) {
 }
 
 // ../../packages/picker/src/index.ts
-import { execFile as execFile4 } from "node:child_process";
-import { promisify as promisify4 } from "node:util";
+import { execFile as execFile5 } from "node:child_process";
+import { promisify as promisify5 } from "node:util";
 
 // ../../packages/checks/src/runner.ts
 var MAX_OUTPUT_LIMIT = 16 * 1024 * 1024;
+var LOCK_STALE_MS = 15 * 6e4;
 
 // ../../packages/picker/src/providerKeys.ts
-import { readFile as readFile25 } from "node:fs/promises";
+import { readFile as readFile30 } from "node:fs/promises";
 async function providerKeysInUse(projectRoot, environment = process.env, pluginVariables = []) {
   const uses = /* @__PURE__ */ new Map();
   const add = (provider, who, required) => {
@@ -6066,7 +6616,7 @@ async function providerKeysInUse(projectRoot, environment = process.env, pluginV
 async function readJson2(path) {
   if (!path) return void 0;
   try {
-    return JSON.parse(await readFile25(path, "utf8"));
+    return JSON.parse(await readFile30(path, "utf8"));
   } catch {
     return void 0;
   }
@@ -6078,7 +6628,7 @@ function record2(value) {
 // ../../packages/picker/src/needs.ts
 async function editionNeeds(entry, intensityId, projectRoot, environment = process.env, options = {}) {
   const intensity = entry.intensities.find((item) => item.id === intensityId);
-  if (!intensity) return [`${entry.profileId}@${entry.version} has no strictness level '${intensityId}'.`];
+  if (!intensity) return [`${entry.profileId}@${entry.version} has no level '${intensityId}'.`];
   const needs = [];
   let usesModels = false;
   for (const step of intensity.steps) {
@@ -6147,8 +6697,8 @@ function record3(value) {
 }
 
 // ../../packages/picker/src/modelSource.ts
-import { mkdir as mkdir17, readFile as readFile26, rm as rm8, writeFile as writeFile15 } from "node:fs/promises";
-import { dirname as dirname10, join as join26 } from "node:path";
+import { mkdir as mkdir21, readFile as readFile31, rm as rm10, writeFile as writeFile19 } from "node:fs/promises";
+import { dirname as dirname11, join as join30 } from "node:path";
 var COUNCIL_FILE = "notched.council.json";
 var SUPERVISOR_FILE = "notched.supervisor.json";
 function modelSourceOf(council, supervisor) {
@@ -6185,8 +6735,8 @@ var HOSTED_CHOICE = { provider: "hosted", model: "balanced" };
 async function planModelSource(target, options = {}) {
   const environment = options.environment ?? process.env;
   const home = notchedHome(environment);
-  const councilPath = join26(home, COUNCIL_FILE);
-  const supervisorPath = join26(home, SUPERVISOR_FILE);
+  const councilPath = join30(home, COUNCIL_FILE);
+  const supervisorPath = join30(home, SUPERVISOR_FILE);
   const [councilNow, supervisorNow, backup] = await Promise.all([readJson3(councilPath), readJson3(supervisorPath), readBackup(home)]);
   const env = await loadProviderEnvironment(options.projectRoot, environment);
   const sourceNow = modelSourceOf(asSettings(councilNow), asSupervisor(supervisorNow));
@@ -6201,14 +6751,14 @@ async function planModelSource(target, options = {}) {
     changes.push("Council: the judge on Notched Hosted's strong models, the pragmatist and visionary on balanced; the quick check on fast" + (jev ? ", after your Jev key." : "."));
     changes.push("Supervisor: Notched Hosted, balanced (Profiles that ask for fast or strong get those).");
     if (sourceNow === "own" || sourceNow === "mixed") {
-      backupWrite = { path: join26(home, OWN_MODELS_BACKUP_FILE), text: `${JSON.stringify({ schema: BACKUP_SCHEMA, council: councilNow, supervisor: supervisorNow, at: (/* @__PURE__ */ new Date()).toISOString() }, null, 2)}
+      backupWrite = { path: join30(home, OWN_MODELS_BACKUP_FILE), text: `${JSON.stringify({ schema: BACKUP_SCHEMA, council: councilNow, supervisor: supervisorNow, at: (/* @__PURE__ */ new Date()).toISOString() }, null, 2)}
 ` };
       changes.push(`Your current models are kept in ${backupWrite.path}, so switching back to your own keys restores them.`);
     }
   } else if (backup) {
     council = backup.council;
     supervisor = backup.supervisor;
-    changes.push(`Council and Supervisor go back to the models you used before Notched Hosted (from ${join26(home, OWN_MODELS_BACKUP_FILE)}).`);
+    changes.push(`Council and Supervisor go back to the models you used before Notched Hosted (from ${join30(home, OWN_MODELS_BACKUP_FILE)}).`);
   } else {
     const choice = AUTO_MODEL_PROVIDERS.find((item) => item.provider !== "hosted" && providerReady(item.provider, env)) ?? AUTO_MODEL_PROVIDERS[0];
     const jev = providerReady("jev", env);
@@ -6222,13 +6772,13 @@ async function planModelSource(target, options = {}) {
   return { target, councilPath, supervisorPath, council, supervisor, ...backupWrite ? { backup: backupWrite } : {}, changes, fixes };
 }
 async function applyModelSource(plan) {
-  await mkdir17(dirname10(plan.councilPath), { recursive: true });
-  if (plan.backup) await writeFile15(plan.backup.path, plan.backup.text, "utf8");
-  await writeFile15(plan.councilPath, `${JSON.stringify(plan.council, null, 2)}
+  await mkdir21(dirname11(plan.councilPath), { recursive: true });
+  if (plan.backup) await writeFile19(plan.backup.path, plan.backup.text, "utf8");
+  await writeFile19(plan.councilPath, `${JSON.stringify(plan.council, null, 2)}
 `, "utf8");
-  await writeFile15(plan.supervisorPath, `${JSON.stringify(plan.supervisor, null, 2)}
+  await writeFile19(plan.supervisorPath, `${JSON.stringify(plan.supervisor, null, 2)}
 `, "utf8");
-  await rm8(join26(dirname10(plan.councilPath), "notched.models-auto.json"), { force: true }).catch(() => void 0);
+  await rm10(join30(dirname11(plan.councilPath), "notched.models-auto.json"), { force: true }).catch(() => void 0);
   return [`Saved ${plan.councilPath}.`, `Saved ${plan.supervisorPath}.`, ...plan.backup ? [`Kept your previous models in ${plan.backup.path}.`] : []];
 }
 async function profileSectionsFor(target, options = {}) {
@@ -6255,7 +6805,7 @@ async function profileSectionsFor(target, options = {}) {
   };
 }
 async function readBackup(home) {
-  const value = await readJson3(join26(home, OWN_MODELS_BACKUP_FILE));
+  const value = await readJson3(join30(home, OWN_MODELS_BACKUP_FILE));
   return record4(value) && value.schema === BACKUP_SCHEMA && record4(value.council) && record4(value.supervisor) ? { council: value.council, supervisor: value.supervisor } : void 0;
 }
 function asSettings(value) {
@@ -6267,7 +6817,7 @@ function asSupervisor(value) {
 async function readJson3(path) {
   if (!path) return void 0;
   try {
-    return JSON.parse((await readFile26(path, "utf8")).replace(/^﻿/, ""));
+    return JSON.parse((await readFile31(path, "utf8")).replace(/^﻿/, ""));
   } catch {
     return void 0;
   }
@@ -6277,17 +6827,17 @@ function record4(value) {
 }
 
 // ../../packages/picker/src/index.ts
-var execFileAsync = promisify4(execFile4);
+var execFileAsync = promisify5(execFile5);
 
 // ../../packages/supervisor/src/config.ts
-import { readFile as readFile27 } from "node:fs/promises";
+import { readFile as readFile32 } from "node:fs/promises";
 var SUPERVISOR_CONFIG_FILE = "notched.supervisor.json";
 var MODEL_KINDS2 = ["fast", "balanced", "strong"];
 var MODEL_ID3 = /^[a-z0-9][a-z0-9._:-]*(?:\/[a-z0-9][a-z0-9._:-]*)?$/;
 async function loadSupervisorConfig(projectRoot, options = {}) {
   const found = findConfigFile(projectRoot, SUPERVISOR_CONFIG_FILE);
   if (!found) throw Object.assign(new Error(`No ${SUPERVISOR_CONFIG_FILE} in the project or in Notched's per-machine folder.`), { code: "ENOENT" });
-  const value = JSON.parse(await readFile27(found.path, "utf8"));
+  const value = JSON.parse(await readFile32(found.path, "utf8"));
   const result2 = validateSupervisorConfig(value);
   if (!result2.config) throw new Error("Supervisor configuration is invalid.");
   const own = found.source === "machine" && options.profileId ? await readProfileSettings(options.profileId) : void 0;
@@ -6362,7 +6912,7 @@ function numberRange2(value, min, max, field, errors) {
 
 // src/modelSettings.ts
 var MAX_VALUE_LENGTH = 4096;
-var MAX_FILE_BYTES2 = 256 * 1024;
+var MAX_FILE_BYTES3 = 256 * 1024;
 var modelSettingsRoutes = async (url, method, request, response, helpers) => {
   if (url.pathname === "/api/settings/models" && method === "GET") {
     helpers.sendJson(response, 200, await readModelSettings(helpers.projectRoot, helpers.notchedRoot));
@@ -6435,7 +6985,7 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
     const token = helpers.previews.remember("settings-key", { name: settingName, value });
     const [sources, pluginState] = await Promise.all([describeProviderSettings(helpers.projectRoot), readPluginState()]);
     const changes = [
-      remove ? `Remove ${settingName} from ${join27(home, ".env.local")}. Other lines are kept.` : `Save ${settingName} in ${join27(home, ".env.local")}. Other lines are kept; the value is never shown again.`,
+      remove ? `Remove ${settingName} from ${join31(home, ".env.local")}. Other lines are kept.` : `Save ${settingName} in ${join31(home, ".env.local")}. Other lines are kept; the value is never shown again.`,
       ...sources[settingName] === "project" ? [`This project's own .env.local also sets ${settingName}, and it wins in this project.`] : [],
       ...sources[settingName] === "environment" ? [`${settingName} is also set in the environment, which wins everywhere.`] : [],
       ...sourceWithPlugin(sources[settingName], settingName, pluginState) === "plugin" ? [`The Notched plugin's settings in Claude Code also hold ${settingName}, and Claude Code sessions use that one. Change it there: /plugin, then Notched, then Configure options.`] : []
@@ -6445,7 +6995,7 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
   }
   if (url.pathname === "/api/settings/keys/apply" && method === "POST") {
     const plan = takePlan(helpers, "settings-key", await helpers.readJsonBody(request));
-    await writeEnvSetting(join27(notchedHome(), ".env.local"), plan.name, plan.value);
+    await writeEnvSetting(join31(notchedHome(), ".env.local"), plan.name, plan.value);
     helpers.sendJson(response, 200, { done: [plan.value === null ? `Removed ${plan.name}.` : `Saved ${plan.name}.`], settings: await readModelSettings(helpers.projectRoot, helpers.notchedRoot) });
     return true;
   }
@@ -6458,7 +7008,7 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
     const text4 = councilSettingsFileText(settings);
     const runtime = validateCouncilConfig(JSON.parse(text4));
     if (!runtime.config) helpers.fail(409, `Council can't use these settings yet: ${runtime.errors.join(" ")}`);
-    const path = join27(notchedHome(), COUNCIL_CONFIG_FILE);
+    const path = join31(notchedHome(), COUNCIL_CONFIG_FILE);
     const token = helpers.previews.remember("settings-council", { path, text: text4 });
     helpers.sendJson(response, 200, {
       token,
@@ -6477,14 +7027,14 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
     const parsed = validateSupervisorConfig(body["settings"]);
     if (!parsed.config) helpers.fail(400, `These Supervisor settings aren't valid: ${parsed.errors.join(" ")}`);
     const config = parsed.config;
-    const path = join27(notchedHome(), SUPERVISOR_CONFIG_FILE);
+    const path = join31(notchedHome(), SUPERVISOR_CONFIG_FILE);
     const token = helpers.previews.remember("settings-supervisor", { path, text: `${JSON.stringify(config, null, 2)}
 ` });
     helpers.sendJson(response, 200, {
       token,
       changes: [
         `Save Supervisor settings in ${path}.`,
-        `Final review (Strict): ${PROVIDERS[config.provider].name}, ${config.model}.`,
+        `Final review (Notch 3): ${PROVIDERS[config.provider].name}, ${config.model}.`,
         `Profiles that ask for a model kind: ${["fast", "balanced", "strong"].map((kind) => `${kind} ${config.kinds?.[kind] ?? `${config.model} (the model above)`}`).join(", ")}.`,
         `Budget per review: ${config.budgets.maxTotalTokens} tokens, $${config.budgets.maxCostUsd}, ${Math.round(config.budgets.maxTimeMs / 1e3)} s.`
       ]
@@ -6533,7 +7083,7 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
   }
   if (url.pathname === "/api/profile-settings/apply" && method === "POST") {
     const plan = takePlan(helpers, "profile-settings", await helpers.readJsonBody(request));
-    if (plan.text === null) await rm9(plan.path, { force: true });
+    if (plan.text === null) await rm11(plan.path, { force: true });
     else await writeFileAtomic(plan.path, plan.text);
     helpers.sendJson(response, 200, { done: [plan.text === null ? `Removed ${plan.path}.` : `Saved ${plan.path}.`] });
     return true;
@@ -6551,7 +7101,7 @@ var modelSettingsRoutes = async (url, method, request, response, helpers) => {
 async function readModelSettings(projectRoot, notchedRoot) {
   const home = notchedHome();
   const [sources, pluginState, env] = await Promise.all([describeProviderSettings(projectRoot), readPluginState(), usableEnvironment(projectRoot)]);
-  const where = (source2) => source2 === "environment" ? "set in the environment" : source2 === "plugin" ? "in the Notched plugin's settings in Claude Code (/plugin, then Notched, then Configure options)" : source2 === "project" ? "in this project's .env.local" : source2 === "machine" ? `in ${join27(home, ".env.local")}` : "not set";
+  const where = (source2) => source2 === "environment" ? "set in the environment" : source2 === "plugin" ? "in the Notched plugin's settings in Claude Code (/plugin, then Notched, then Configure options)" : source2 === "project" ? "in this project's .env.local" : source2 === "machine" ? `in ${join31(home, ".env.local")}` : "not set";
   const source = (name) => sourceWithPlugin(sources[name], name, pluginState);
   const council = await readEditable(projectRoot, notchedRoot, COUNCIL_CONFIG_FILE, (value) => {
     const parsed = validateCouncilSettings(value);
@@ -6659,11 +7209,11 @@ async function readProfileSources(projectRoot, notchedRoot, profileIds) {
 }
 async function readEditable(projectRoot, notchedRoot, file, parse) {
   const found = findConfigFile(projectRoot, file);
-  const path = found?.path ?? join27(notchedRoot, file);
+  const path = found?.path ?? join31(notchedRoot, file);
   let parsedValue;
   try {
-    const text4 = await readFile28(path, "utf8");
-    if (text4.length > MAX_FILE_BYTES2) throw new Error("too large");
+    const text4 = await readFile33(path, "utf8");
+    if (text4.length > MAX_FILE_BYTES3) throw new Error("too large");
     parsedValue = JSON.parse(text4.replace(/^﻿/, ""));
   } catch {
     return { source: found ? found.source : "none", path: found?.path ?? null, settings: null, isDefault: !found, problem: found ? "The settings file could not be read." : null };
@@ -6687,8 +7237,8 @@ function refuseProjectFile(helpers, file) {
 async function writeEnvSetting(path, name, value) {
   let lines = [];
   try {
-    const text4 = await readFile28(path, "utf8");
-    if (text4.length > MAX_FILE_BYTES2) throw new Error(`${path} is too large to edit safely.`);
+    const text4 = await readFile33(path, "utf8");
+    if (text4.length > MAX_FILE_BYTES3) throw new Error(`${path} is too large to edit safely.`);
     lines = text4.split(/\r?\n/);
     if (lines.at(-1) === "") lines.pop();
   } catch (error) {
@@ -6705,14 +7255,14 @@ function quoteEnv(value) {
   return value.includes('"') ? `'${value}'` : `"${value}"`;
 }
 async function writeFileAtomic(path, text4, mode = 420) {
-  await mkdir18(join27(path, ".."), { recursive: true });
-  const temporary = `${path}.${process.pid}.${randomUUID8()}.tmp`;
+  await mkdir22(join31(path, ".."), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID10()}.tmp`;
   try {
-    await writeFile16(temporary, text4, { encoding: "utf8", flag: "wx", mode });
+    await writeFile20(temporary, text4, { encoding: "utf8", flag: "wx", mode });
     await chmod(temporary, mode).catch(() => void 0);
-    await rename9(temporary, path);
+    await rename11(temporary, path);
   } finally {
-    await rm9(temporary, { force: true }).catch(() => void 0);
+    await rm11(temporary, { force: true }).catch(() => void 0);
   }
 }
 function asRecord(value) {
@@ -6749,7 +7299,7 @@ var hostedAccountRoutes = async (url, method, request, response, helpers) => {
     const verifier = randomBytes(32).toString("base64url");
     const redirectUri = `http://127.0.0.1:${port}${CALLBACK_PATH}`;
     pending.set(state, { verifier, redirectUri, baseUrl, expiresAt: now + SIGN_IN_TTL_MS });
-    const challenge = createHash9("sha256").update(verifier).digest("base64url");
+    const challenge = createHash11("sha256").update(verifier).digest("base64url");
     const signInUrl = hostedConnectUrl(baseUrl, { redirectUri, state, codeChallenge: challenge, device: hostname() || "this computer" });
     const opened = await openInBrowser(signInUrl);
     helpers.sendJson(response, 200, { url: signInUrl, opened });
@@ -6759,7 +7309,7 @@ var hostedAccountRoutes = async (url, method, request, response, helpers) => {
     const source = await tokenSource(helpers.projectRoot);
     if (source === "missing") helpers.fail(409, "No Notched account is connected on this computer.");
     if (source !== "machine") helpers.fail(409, elsewhere(source));
-    const path = join28(notchedHome(), ".env.local");
+    const path = join32(notchedHome(), ".env.local");
     const token = helpers.previews.remember("hosted-signout", { path });
     helpers.sendJson(response, 200, { token, changes: [
       "Revoke this computer's Notched token on Notched Hosted, so it can no longer be used anywhere.",
@@ -6803,7 +7353,7 @@ async function finishSignIn(url) {
   if (!code) return { outcome: "failed" };
   try {
     const { token } = await exchangeHostedConnectCode(item.baseUrl, { code, codeVerifier: item.verifier, redirectUri: item.redirectUri });
-    await writeEnvSetting(join28(notchedHome(), ".env.local"), "NOTCHED_HOSTED_TOKEN", token);
+    await writeEnvSetting(join32(notchedHome(), ".env.local"), "NOTCHED_HOSTED_TOKEN", token);
     return { outcome: "connected" };
   } catch (error) {
     return { outcome: "failed", ...error instanceof HostedError ? { code: error.code } : {} };
@@ -6861,30 +7411,30 @@ function openInBrowser(url) {
   return opener(url);
 }
 function defaultOpener(url) {
-  return new Promise((resolve14) => {
+  return new Promise((resolve15) => {
     const [command, args] = process.platform === "win32" ? ["rundll32", ["url.dll,FileProtocolHandler", url]] : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]];
     try {
-      const child = spawn2(command, args, { detached: true, stdio: "ignore", windowsHide: true });
-      child.once("error", () => resolve14(false));
+      const child = spawn3(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+      child.once("error", () => resolve15(false));
       child.once("spawn", () => {
         child.unref();
-        resolve14(true);
+        resolve15(true);
       });
     } catch {
-      resolve14(false);
+      resolve15(false);
     }
   });
 }
 
 // src/server.ts
-import { randomUUID as randomUUID10 } from "node:crypto";
-import { lstat as lstat5, readFile as readFile36 } from "node:fs/promises";
-import { dirname as dirname11, extname, join as join37, normalize as normalize2, resolve as resolve13, sep as sep4 } from "node:path";
+import { randomUUID as randomUUID12 } from "node:crypto";
+import { lstat as lstat5, readFile as readFile41 } from "node:fs/promises";
+import { dirname as dirname12, extname, join as join41, normalize as normalize2, resolve as resolve14, sep as sep4 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 
 // src/projectProfile.ts
 import { realpath as realpath3 } from "node:fs/promises";
-import { join as join29 } from "node:path";
+import { join as join33 } from "node:path";
 
 // src/flowView.ts
 var RULE_WORDS = {
@@ -7022,7 +7572,7 @@ var ProjectProfileError = class extends Error {
 };
 async function projectFile(projectRoot) {
   const rootReal = await realpath3(projectRoot);
-  return join29(rootReal, PROJECT_PROFILE_FILE);
+  return join33(rootReal, PROJECT_PROFILE_FILE);
 }
 function projectView(project, entries, file) {
   const selection = project.state === "ok" ? project.selection : null;
@@ -7047,7 +7597,7 @@ async function readProfilePage(projectRoot, profileId, version) {
 }
 
 // src/machine.ts
-import { readFile as readFile29 } from "node:fs/promises";
+import { readFile as readFile34 } from "node:fs/promises";
 var MAX_CONFIG_BYTES = 512 * 1024;
 function providerSourceText(source, home) {
   if (source === "environment") return "set in the environment";
@@ -7063,7 +7613,7 @@ async function readConfig(file, home) {
   const view3 = { source: file.source, path: file.path, where: configWhere(file.source, file.path, home), provider: null, model: null, triage: null, memberCount: null };
   let parsed;
   try {
-    const text4 = await readFile29(file.path, "utf8");
+    const text4 = await readFile34(file.path, "utf8");
     if (text4.length > MAX_CONFIG_BYTES) return view3;
     parsed = JSON.parse(text4);
   } catch {
@@ -7114,17 +7664,17 @@ async function readSettings(projectRoot) {
 }
 
 // src/home.ts
-import { existsSync as existsSync5 } from "node:fs";
-import { readFile as readFile33 } from "node:fs/promises";
-import { basename as basename3, join as join34, resolve as resolve12 } from "node:path";
+import { existsSync as existsSync6 } from "node:fs";
+import { readFile as readFile38 } from "node:fs/promises";
+import { basename as basename3, join as join38, resolve as resolve13 } from "node:path";
 
 // src/editions.ts
-import { readdir as readdir8 } from "node:fs/promises";
+import { readdir as readdir9 } from "node:fs/promises";
 
 // src/hookEditions.ts
-import { mkdtemp, rm as rm10, writeFile as writeFile17 } from "node:fs/promises";
+import { mkdtemp as mkdtemp2, rm as rm12, writeFile as writeFile21 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join as join30 } from "node:path";
+import { join as join34 } from "node:path";
 var CACHE_MS = 5e3;
 var cache = /* @__PURE__ */ new Map();
 function forgetHookEditions() {
@@ -7138,12 +7688,12 @@ function hookEditions(projectRoot, environment = process.env) {
   return view3;
 }
 async function hookEditionsForPackage(packageText, fileName, projectRoot, environment = process.env) {
-  const dir = await mkdtemp(join30(tmpdir(), "notched-edition-check-"));
+  const dir = await mkdtemp2(join34(tmpdir(), "notched-edition-check-"));
   try {
-    await writeFile17(join30(dir, fileName), packageText, "utf8");
+    await writeFile21(join34(dir, fileName), packageText, "utf8");
     return await askInstalledHookEditions({ projectRoot, libraryDir: dir }, environment);
   } finally {
-    await rm10(dir, { recursive: true, force: true }).catch(() => void 0);
+    await rm12(dir, { recursive: true, force: true }).catch(() => void 0);
   }
 }
 
@@ -7172,7 +7722,7 @@ async function readEditionSummary(projectRoot) {
 }
 async function folderExists(path) {
   try {
-    const entries = await readdir8(path);
+    const entries = await readdir9(path);
     return Array.isArray(entries);
   } catch {
     return false;
@@ -7224,8 +7774,8 @@ async function planEditionChange(input) {
 }
 
 // src/liveRuns.ts
-import { lstat as lstat3, readFile as readFile30, readdir as readdir9, realpath as realpath4 } from "node:fs/promises";
-import { join as join31, resolve as resolve11, sep as sep3 } from "node:path";
+import { lstat as lstat3, readFile as readFile35, readdir as readdir10, realpath as realpath4 } from "node:fs/promises";
+import { join as join35, resolve as resolve11, sep as sep3 } from "node:path";
 var MAX_JSON_BYTES = 1048576;
 var MAX_LOG_BYTES = 20971520;
 var MAX_SESSIONS = 100;
@@ -7240,7 +7790,7 @@ async function findProjectRoot(startDir) {
   if (override && override.trim().length > 0) return resolve11(override);
   let directory = resolve11(startDir);
   for (let depth = 0; depth < 10; depth += 1) {
-    if (await exists(join31(directory, ".git")) || await exists(join31(directory, "pnpm-workspace.yaml"))) return directory;
+    if (await exists(join35(directory, ".git")) || await exists(join35(directory, "pnpm-workspace.yaml"))) return directory;
     const parent = resolve11(directory, "..");
     if (parent === directory) break;
     directory = parent;
@@ -7343,30 +7893,34 @@ function toEventView(record6, index) {
     ...record6.supervisor ? { supervisor: { action: record6.supervisor.action, rule: record6.supervisor.rule, ...record6.supervisor.held ? { held: true } : {} } } : {}
   };
 }
+function isDeniedAction(event) {
+  return event.decision === "denied" && event.event !== "Stop";
+}
 function countTestLike(events) {
   return events.filter((event) => event.tool === "Bash" && event.command !== void 0 && TEST_LIKE.test(event.command)).length;
 }
-function toRunView(run4, events) {
-  const end = run4.endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
-  const durationMs = Math.max(0, Date.parse(end) - Date.parse(run4.startedAt));
+function toRunView(run5, events) {
+  const end = run5.endedAt ?? (/* @__PURE__ */ new Date()).toISOString();
+  const durationMs = Math.max(0, Date.parse(end) - Date.parse(run5.startedAt));
   return {
-    runId: run4.runId,
-    flowId: run4.flowId,
-    sessionId: run4.sessionId,
-    status: run4.status,
-    startedAt: run4.startedAt,
-    ...run4.endedAt ? { endedAt: run4.endedAt } : {},
-    ...run4.endReason ? { endReason: run4.endReason } : {},
+    runId: run5.runId,
+    flowId: run5.flowId,
+    sessionId: run5.sessionId,
+    status: run5.status,
+    startedAt: run5.startedAt,
+    ...run5.endedAt ? { endedAt: run5.endedAt } : {},
+    ...run5.endReason ? { endReason: run5.endReason } : {},
     durationMs,
-    prompt: { sha256: run4.prompt.sha256, length: run4.prompt.length, shortHash: `${run4.prompt.sha256.slice(0, 19)}\u2026` },
+    prompt: { sha256: run5.prompt.sha256, length: run5.prompt.length, shortHash: `${run5.prompt.sha256.slice(0, 19)}\u2026` },
     counts: {
       toolCalls: events.filter((event) => event.tool !== void 0).length,
-      denials: events.filter((event) => event.decision === "denied").length,
+      denials: events.filter(isDeniedAction).length,
       testLikeCommands: countTestLike(events)
     },
     events
   };
 }
+var endedRuns = /* @__PURE__ */ new Map();
 async function loadLiveRuns(startDir) {
   const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
   const notes = [
@@ -7377,14 +7931,14 @@ async function loadLiveRuns(startDir) {
   ];
   const root = await findProjectRoot(startDir);
   const rootReal = await realOrUndefined(root);
-  const statePath2 = join31(root, ".notched", "claude-code");
+  const statePath2 = join35(root, ".notched", "claude-code");
   const stateReal = await realOrUndefined(statePath2);
   if (!rootReal || !stateReal || !within2(rootReal, stateReal)) {
     return {
       available: false,
-      reason: `No readable Claude Code state under ${join31(".notched", "claude-code")} for this project. The hooks may not be installed, or no session has run yet.`,
+      reason: `No readable Claude Code state under ${join35(".notched", "claude-code")} for this project. The hooks may not be installed, or no session has run yet.`,
       generatedAt,
-      stateLocation: join31(".notched", "claude-code"),
+      stateLocation: join35(".notched", "claude-code"),
       totals: { sessions: 0, runs: 0, activeRuns: 0, events: 0, deniedEvents: 0, eventsOutsideRuns: 0, testLikeCommands: 0 },
       sessions: [],
       unlistedRuns: [],
@@ -7399,10 +7953,10 @@ async function loadLiveRuns(startDir) {
   const eventsByRun = /* @__PURE__ */ new Map();
   const outsideEvents = [];
   const allEvents = [];
-  const sessionDir = join31(stateReal, "sessions");
+  const sessionDir = join35(stateReal, "sessions");
   for (const entry of await safeDirectory(sessionDir, MAX_SESSIONS, skipped)) {
     if (!entry.endsWith(".json")) continue;
-    const value = await readJsonFile(join31(sessionDir, entry), stateReal, skipped);
+    const value = await readJsonFile(join35(sessionDir, entry), stateReal, skipped);
     if (value === void 0) continue;
     const session = parseSession(value);
     if (!session || session.sessionId !== entry.slice(0, -".json".length)) {
@@ -7411,21 +7965,29 @@ async function loadLiveRuns(startDir) {
     }
     sessions.set(session.sessionId, session);
   }
-  const runDir = join31(stateReal, "runs");
+  const runDir = join35(stateReal, "runs");
   for (const entry of await safeDirectory(runDir, MAX_RUNS, skipped)) {
     if (!entry.endsWith(".json")) continue;
-    const value = await readJsonFile(join31(runDir, entry), stateReal, skipped);
+    const path = join35(runDir, entry);
+    const stamp = await lstat3(path).then((info) => `${info.mtimeMs}:${info.size}`, () => void 0);
+    const kept = endedRuns.get(path);
+    if (kept && kept.stamp === stamp) {
+      runs.set(kept.run.runId, kept.run);
+      continue;
+    }
+    const value = await readJsonFile(path, stateReal, skipped);
     if (value === void 0) continue;
-    const run4 = parseRun(value);
-    if (!run4 || run4.runId !== entry.slice(0, -".json".length)) {
+    const run5 = parseRun(value);
+    if (!run5 || run5.runId !== entry.slice(0, -".json".length)) {
       skipped.files += 1;
       continue;
     }
-    runs.set(run4.runId, run4);
+    runs.set(run5.runId, run5);
+    if (run5.status === "ended" && stamp) endedRuns.set(path, { stamp, run: run5 });
   }
   for (const entry of await safeDirectory(stateReal, MAX_SESSIONS * 4, skipped)) {
     if (!entry.endsWith(".jsonl")) continue;
-    const filePath = join31(stateReal, entry);
+    const filePath = join35(stateReal, entry);
     const fileReal = await realOrUndefined(filePath);
     if (!fileReal || !within2(stateReal, fileReal)) {
       skipped.files += 1;
@@ -7442,7 +8004,7 @@ async function loadLiveRuns(startDir) {
     }
     let text4;
     try {
-      text4 = await readFile30(filePath, "utf8");
+      text4 = await readFile35(filePath, "utf8");
     } catch {
       skipped.files += 1;
       continue;
@@ -7484,27 +8046,27 @@ async function loadLiveRuns(startDir) {
   for (const session of sessions.values()) {
     const sessionRuns = [];
     for (const runId of session.runIds) {
-      const run4 = runs.get(runId);
-      if (run4 && run4.sessionId === session.sessionId) {
-        sessionRuns.push(run4);
-        listedRunIds.add(run4.runId);
+      const run5 = runs.get(runId);
+      if (run5 && run5.sessionId === session.sessionId) {
+        sessionRuns.push(run5);
+        listedRunIds.add(run5.runId);
       }
     }
-    for (const run4 of runs.values()) {
-      if (run4.sessionId === session.sessionId && !listedRunIds.has(run4.runId)) {
-        sessionRuns.push(run4);
-        listedRunIds.add(run4.runId);
+    for (const run5 of runs.values()) {
+      if (run5.sessionId === session.sessionId && !listedRunIds.has(run5.runId)) {
+        sessionRuns.push(run5);
+        listedRunIds.add(run5.runId);
       }
     }
     sessionRuns.sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt));
-    const runViews = sessionRuns.map((run4) => toRunView(run4, eventsByRun.get(run4.runId) ?? []));
+    const runViews = sessionRuns.map((run5) => toRunView(run5, eventsByRun.get(run5.runId) ?? []));
     const outsideForSession = outsideEvents.filter((event) => event.sessionId === session.sessionId).length;
-    const starts = runViews.map((run4) => Date.parse(run4.startedAt));
-    const ends = runViews.map((run4) => Date.parse(run4.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()));
+    const starts = runViews.map((run5) => Date.parse(run5.startedAt));
+    const ends = runViews.map((run5) => Date.parse(run5.endedAt ?? (/* @__PURE__ */ new Date()).toISOString()));
     sessionViews.push({
       sessionId: session.sessionId,
       flowId: session.flowId,
-      status: runViews.some((run4) => run4.status === "active") ? "active" : "ended",
+      status: runViews.some((run5) => run5.status === "active") ? "active" : "ended",
       activeRunId: session.activeRunId ?? null,
       ...starts.length > 0 ? { startedAt: new Date(Math.min(...starts)).toISOString() } : {},
       ...ends.length > 0 ? { endedAt: new Date(Math.max(...ends)).toISOString() } : {},
@@ -7514,19 +8076,19 @@ async function loadLiveRuns(startDir) {
     });
   }
   sessionViews.sort((left, right) => Date.parse(right.endedAt ?? right.startedAt ?? generatedAt) - Date.parse(left.endedAt ?? left.startedAt ?? generatedAt));
-  const unlistedRuns = [...runs.values()].filter((run4) => !listedRunIds.has(run4.runId)).sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt)).map((run4) => toRunView(run4, eventsByRun.get(run4.runId) ?? []));
+  const unlistedRuns = [...runs.values()].filter((run5) => !listedRunIds.has(run5.runId)).sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt)).map((run5) => toRunView(run5, eventsByRun.get(run5.runId) ?? []));
   const runViewsAll = [...sessionViews.flatMap((session) => session.runs), ...unlistedRuns];
   const eventCount = allEvents.length;
-  const deniedEvents = runViewsAll.reduce((total, run4) => total + run4.counts.denials, 0) + outsideEvents.filter((entry) => entry.event.decision === "denied").length;
-  const testLikeCommands = runViewsAll.reduce((total, run4) => total + run4.counts.testLikeCommands, 0);
+  const deniedEvents = runViewsAll.reduce((total, run5) => total + run5.counts.denials, 0) + outsideEvents.filter((entry) => isDeniedAction(entry.event)).length;
+  const testLikeCommands = runViewsAll.reduce((total, run5) => total + run5.counts.testLikeCommands, 0);
   return {
     available: true,
     generatedAt,
-    stateLocation: join31(".notched", "claude-code"),
+    stateLocation: join35(".notched", "claude-code"),
     totals: {
       sessions: sessionViews.length,
       runs: runViewsAll.length,
-      activeRuns: runViewsAll.filter((run4) => run4.status === "active").length,
+      activeRuns: runViewsAll.filter((run5) => run5.status === "active").length,
       events: eventCount,
       deniedEvents,
       eventsOutsideRuns: outsideEvents.length,
@@ -7540,7 +8102,7 @@ async function loadLiveRuns(startDir) {
   };
 }
 async function safeDirectory(path, limit, skipped) {
-  const entries = await readdir9(path, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir10(path, { withFileTypes: true }).catch(() => []);
   const names = [];
   for (const entry of entries) {
     if (names.length >= limit) {
@@ -7564,7 +8126,7 @@ async function readJsonFile(path, stateReal, skipped) {
     return void 0;
   }
   try {
-    return JSON.parse(await readFile30(path, "utf8"));
+    return JSON.parse(await readFile35(path, "utf8"));
   } catch {
     skipped.files += 1;
     return void 0;
@@ -7572,27 +8134,27 @@ async function readJsonFile(path, stateReal, skipped) {
 }
 
 // src/usage.ts
-import { readFile as readFile32, readdir as readdir11 } from "node:fs/promises";
-import { join as join33 } from "node:path";
+import { readFile as readFile37, readdir as readdir12, stat as stat7 } from "node:fs/promises";
+import { join as join37, resolve as resolve12 } from "node:path";
 
 // src/profileModelCalls.ts
-import { readdir as readdir10, readFile as readFile31 } from "node:fs/promises";
-import { join as join32 } from "node:path";
+import { readdir as readdir11, readFile as readFile36 } from "node:fs/promises";
+import { join as join36 } from "node:path";
 var SAFE = /^[A-Za-z0-9_.-]+$/;
 async function readProfileModelCalls(stateDir, runId) {
   const result2 = { calls: [], cancelledLooks: 0, invalid: [] };
   if (!SAFE.test(runId)) return result2;
-  const evaluators = join32(stateDir, "evaluators");
-  for (const name of (await readdir10(evaluators).catch(() => [])).filter((file) => file.startsWith(`${runId}.attempt-`) && file.endsWith(".json"))) {
+  const evaluators = join36(stateDir, "evaluators");
+  for (const name of (await readdir11(evaluators).catch(() => [])).filter((file) => file.startsWith(`${runId}.attempt-`) && file.endsWith(".json"))) {
     try {
-      const value = JSON.parse(await readFile31(join32(evaluators, name), "utf8"));
+      const value = JSON.parse(await readFile36(join36(evaluators, name), "utf8"));
       const call2 = callFrom("evaluator", value);
       if (call2) result2.calls.push(call2);
     } catch {
       result2.invalid.push(`evaluators/${name}`);
     }
   }
-  const looks = await readFile31(join32(stateDir, "supervisor-model", `${runId}.jsonl`), "utf8").catch(() => "");
+  const looks = await readFile36(join36(stateDir, "supervisor-model", `${runId}.jsonl`), "utf8").catch(() => "");
   for (const [index, line] of looks.split(/\r?\n/).entries()) {
     if (!line.trim()) continue;
     try {
@@ -7678,6 +8240,9 @@ function isoOrNull(value) {
 function billingOf(call2) {
   if (!isRecord14(call2)) return { kind: "unknown", planShare: null, label: "unrecognized" };
   const billing = call2["billing"];
+  if (billing === void 0 && (call2["providerId"] === "hosted" || isNumber(call2["allowanceShare"]))) {
+    return { kind: "hosted", planShare: isNumber(call2["allowanceShare"]) ? call2["allowanceShare"] : null, label: "hosted" };
+  }
   if (billing === void 0 || billing === "own-key") return { kind: "user-paid", planShare: null, label: typeof billing === "string" ? billing : "own-key (predates hosted)" };
   if (billing === "hosted") return { kind: "hosted", planShare: null, label: "hosted" };
   if (typeof billing === "string") return { kind: "unknown", planShare: null, label: billing };
@@ -7713,17 +8278,22 @@ async function readDetails(projectRoot, runs) {
   await Promise.all(Array.from({ length: Math.min(DETAIL_READS_AT_ONCE, runs.length) }, worker));
   return results;
 }
-async function listRuns(stateDir) {
+async function listRuns(stateDir, knownStart) {
   const invalid2 = [];
   let files;
   try {
-    files = (await readdir11(join33(stateDir, "runs"))).filter((file) => file.endsWith(".json")).sort();
+    files = (await readdir12(join37(stateDir, "runs"))).filter((file) => file.endsWith(".json")).sort();
   } catch {
     return { runs: [], invalid: invalid2 };
   }
   const runs = [];
   for (const file of files) {
-    const text4 = await readFile32(join33(stateDir, "runs", file), "utf8").catch(() => void 0);
+    const known = await knownStart?.(file);
+    if (known !== void 0) {
+      runs.push({ runId: file.slice(0, -".json".length), startedAt: known, file });
+      continue;
+    }
+    const text4 = await readFile37(join37(stateDir, "runs", file), "utf8").catch(() => void 0);
     if (text4 === void 0) {
       invalid2.push({ file, error: "the run file could not be read" });
       continue;
@@ -7775,7 +8345,7 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
       periodLabel: windowInfo.label,
       windowStart,
       windowEnd: generatedAt,
-      stateLocation: join33(".notched", "claude-code"),
+      stateLocation: join37(".notched", "claude-code"),
       totals: { runs: 0, runsInPeriod: 0, firstRunAt: null, lastRunAt: null },
       money: emptyMoney(),
       planning: { byStatus: [], triage: [], triageSkippedCouncil: 0, triageRuns: 0, triageShare: 0, runsWithoutTriage: 0, skipReasons: [] },
@@ -7790,8 +8360,8 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
   }
   const listing = await listRuns(stateDir);
   const allRuns = listing.runs;
-  const inPeriod = allRuns.filter((run4) => windowInfo.start === null || Date.parse(run4.startedAt) >= windowInfo.start.getTime());
-  const inPeriodIds = new Set(inPeriod.map((run4) => run4.runId));
+  const inPeriod = allRuns.filter((run5) => windowInfo.start === null || Date.parse(run5.startedAt) >= windowInfo.start.getTime());
+  const inPeriodIds = new Set(inPeriod.map((run5) => run5.runId));
   const providerBuckets = /* @__PURE__ */ new Map();
   const modelBuckets = /* @__PURE__ */ new Map();
   const userPaid = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, reportedCost: 0, callsWithCost: 0, callsWithoutCost: 0 };
@@ -7818,7 +8388,7 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
   const invalidReports = [];
   const perRunRequirements = [];
   const triageRunCount = { ran: 0 };
-  const runTimes = new Map(inPeriod.map((run4) => [run4.runId, run4.startedAt]));
+  const runTimes = new Map(inPeriod.map((run5) => [run5.runId, run5.startedAt]));
   const timelineBuckets = /* @__PURE__ */ new Map();
   const reviewUsage = { attempts: 0, runs: 0, calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, callsWithReportedCost: 0, callsWithoutReportedCost: 0, reportedCostUsd: null, runIds: [] };
   const reviewRunIds = /* @__PURE__ */ new Set();
@@ -7842,7 +8412,7 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
     if (!bucket.runIds.includes(runId)) bucket.runIds.push(runId);
     timelineBuckets.set(key2, bucket);
   }
-  const receiptFiles = await readdir11(join33(stateDir, "receipts")).catch(() => []);
+  const receiptFiles = await readdir12(join37(stateDir, "receipts")).catch(() => []);
   const receiptsByRun = /* @__PURE__ */ new Map();
   for (const file of receiptFiles) {
     if (!file.endsWith(".receipt.json")) continue;
@@ -7853,47 +8423,47 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
     receiptsByRun.set(runId, list);
   }
   const inPeriodDetails = await readDetails(projectRoot, inPeriod);
-  for (const [index, run4] of inPeriod.entries()) {
+  for (const [index, run5] of inPeriod.entries()) {
     const read = inPeriodDetails[index];
     if ("error" in read) {
       const error = read.error;
-      listing.invalid.push({ file: run4.file, error: `the run detail could not be read: ${error instanceof Error ? error.message : String(error)}` });
+      listing.invalid.push({ file: run5.file, error: `the run detail could not be read: ${error instanceof Error ? error.message : String(error)}` });
       continue;
     }
     const detail = read.detail;
     const councilStatus = detail.council.state === "ok" ? detail.council.record.status : detail.council.state === "missing" ? "none" : detail.council.state;
     const statusSet = statusBuckets.get(councilStatus) ?? /* @__PURE__ */ new Set();
-    statusSet.add(run4.runId);
+    statusSet.add(run5.runId);
     statusBuckets.set(councilStatus, statusSet);
-    if (detail.council.state === "invalid") invalidCouncil.push({ runId: run4.runId, errors: detail.council.errors });
+    if (detail.council.state === "invalid") invalidCouncil.push({ runId: run5.runId, errors: detail.council.errors });
     if (detail.council.state === "ok") {
       const record6 = detail.council.record;
-      addCouncilCalls(record6, run4.runId);
-      addTriage(record6, run4.runId);
+      addCouncilCalls(record6, run5.runId);
+      addTriage(record6, run5.runId);
       if (record6.status === "SKIPPED" || record6.status === "UNKNOWN") {
         const reasons = record6.reasons.length > 0 ? record6.reasons : ["No reason was recorded."];
         for (const reason of reasons) {
           const set = skipReasons.get(reason) ?? /* @__PURE__ */ new Set();
-          set.add(run4.runId);
+          set.add(run5.runId);
           skipReasons.set(reason, set);
         }
       }
     }
     const verdict = detail.gate?.lastVerdict ?? "none";
     const verdictSet = verdictBuckets.get(verdict) ?? /* @__PURE__ */ new Set();
-    verdictSet.add(run4.runId);
+    verdictSet.add(run5.runId);
     verdictBuckets.set(verdict, verdictSet);
     if (detail.gate) {
       const bucket = blockHistogram.get(detail.gate.blocks) ?? /* @__PURE__ */ new Set();
-      bucket.add(run4.runId);
+      bucket.add(run5.runId);
       blockHistogram.set(detail.gate.blocks, bucket);
-      if (detail.gate.lastVerdict === "PASS" && detail.reportRows.some((row) => row.status === "OUT_OF_SCOPE")) passWithWaivers.add(run4.runId);
+      if (detail.gate.lastVerdict === "PASS" && detail.reportRows.some((row) => row.status === "OUT_OF_SCOPE")) passWithWaivers.add(run5.runId);
     }
-    if (detail.endReason === "gate-failed") gateFailed.add(run4.runId);
-    for (const attempt of detail.finalReview.attempts) addReviewCalls(attempt, run4.runId);
-    const profileCalls = await readProfileModelCalls(stateDir, run4.runId);
-    for (const call2 of profileCalls.calls) addSupervisorCall(call2, run4.runId);
-    if (profileCalls.cancelledLooks > 0) runsWithIncompleteCost.add(run4.runId);
+    if (detail.endReason === "gate-failed") gateFailed.add(run5.runId);
+    for (const attempt of detail.finalReview.attempts) addReviewCalls(attempt, run5.runId);
+    const profileCalls = await readProfileModelCalls(stateDir, run5.runId);
+    for (const call2 of profileCalls.calls) addSupervisorCall(call2, run5.runId);
+    if (profileCalls.cancelledLooks > 0) runsWithIncompleteCost.add(run5.runId);
     plannedTotal += detail.requirements.length;
     if (detail.requirements.length > 0) runsWithRequirements += 1;
     const runResults = { PASS: 0, FAIL: 0, UNKNOWN: 0, OUT_OF_SCOPE: 0 };
@@ -7905,12 +8475,12 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
       if (row.status === "OUT_OF_SCOPE") {
         runWaivers += 1;
         waiverTotal += 1;
-        waiverRuns.add(run4.runId);
+        waiverRuns.add(run5.runId);
       }
     }
-    if (detail.report.state === "invalid") invalidReports.push({ runId: run4.runId, errors: detail.report.errors });
+    if (detail.report.state === "invalid") invalidReports.push({ runId: run5.runId, errors: detail.report.errors });
     perRunRequirements.push({
-      runId: run4.runId,
+      runId: run5.runId,
       planned: detail.requirements.length,
       reportState: detail.report.state,
       results: runResults,
@@ -7924,12 +8494,12 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
     for (const file of files) {
       let content;
       try {
-        const resolved = await resolveReceiptFile(projectRoot, join33(".notched", "claude-code", "receipts", file));
+        const resolved = await resolveReceiptFile(projectRoot, join37(".notched", "claude-code", "receipts", file));
         if (!resolved.exists) {
           invalidReceipts.push({ runId, file, reason: "the receipt file is missing" });
           continue;
         }
-        content = await readFile32(resolved.absolute, "utf8");
+        content = await readFile37(resolved.absolute, "utf8");
       } catch (error) {
         invalidReceipts.push({ runId, file, reason: error instanceof Error ? error.message : String(error) });
         continue;
@@ -7969,7 +8539,7 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
     periodLabel: windowInfo.label,
     windowStart,
     windowEnd: generatedAt,
-    stateLocation: join33(".notched", "claude-code"),
+    stateLocation: join37(".notched", "claude-code"),
     totals: {
       runs: allRuns.length,
       runsInPeriod: runsInPeriodCount,
@@ -8047,7 +8617,13 @@ async function readUsageReport(projectRoot, period, now = /* @__PURE__ */ new Da
     for (const call2 of attempt.calls) addSupervisorCall(call2, runId);
   }
   function addSupervisorCall(call2, runId) {
-    {
+    if (call2.providerId === "hosted") {
+      reviewUsage.calls += 1;
+      hosted.calls += 1;
+      hosted.withoutPlanShare += 1;
+      hosted.callList.push({ runId, memberId: "supervisor", role: "review", providerId: "hosted", modelId: call2.answeredModelId, planShare: null });
+      timelineFor(runId, { tokens: 0, costUsd: void 0, hosted: true, unknown: false });
+    } else {
       const costUsd = call2.costUsd ?? void 0;
       const inputTokens = call2.inputTokens;
       const outputTokens = call2.outputTokens;
@@ -8191,6 +8767,11 @@ function emptyMoney() {
     byModel: []
   };
 }
+var keptSummaries = /* @__PURE__ */ new Map();
+async function stampOf(files) {
+  const stamps = await Promise.all(files.map((file) => stat7(file).then((info) => `${info.mtimeMs}:${info.size}`, () => "-")));
+  return stamps.join("|");
+}
 async function readRunSummaries(projectRoot) {
   let stateDir;
   try {
@@ -8198,11 +8779,30 @@ async function readRunSummaries(projectRoot) {
   } catch {
     return { runs: [], invalid: [] };
   }
-  const listing = await listRuns(stateDir);
+  const unchanged = /* @__PURE__ */ new Map();
+  const listing = await listRuns(stateDir, async (file) => {
+    const runId = file.slice(0, -".json".length);
+    const kept = keptSummaries.get(join37(stateDir, runId));
+    if (!kept || kept.stamp !== await stampOf(kept.files)) return void 0;
+    unchanged.set(runId, kept);
+    return kept.summary.startedAt;
+  });
   const library = await listedLibrary();
+  const editionOf = (profile) => {
+    const edition = profile ? editionForSelection(profile, library.entries) : null;
+    return edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null;
+  };
   const runs = [];
-  const details = await readDetails(projectRoot, listing.runs);
-  for (const [index, file] of listing.runs.entries()) {
+  for (const kept of unchanged.values()) runs.push({ ...kept.summary, reported: { ...kept.summary.reported }, edition: editionOf(kept.profile) });
+  const fresh2 = listing.runs.filter((file) => !unchanged.has(file.runId));
+  const stamps = await Promise.all(
+    fresh2.map(async (file) => {
+      const files = [join37(stateDir, "runs", file.file), councilRecordPath(stateDir, file.runId), reportPath(file.runId, stateDir)];
+      return { files, stamp: await stampOf(files) };
+    })
+  );
+  const details = await readDetails(projectRoot, fresh2);
+  for (const [index, file] of fresh2.entries()) {
     try {
       const read = details[index];
       if ("error" in read) throw read.error;
@@ -8212,8 +8812,8 @@ async function readRunSummaries(projectRoot) {
       for (const row of detail.reportRows) reported[row.status] += 1;
       const waivers = reported.OUT_OF_SCOPE;
       const costUsd = detail.council.state === "ok" && isNumber(detail.council.record.totals.costUsd) ? detail.council.record.totals.costUsd : null;
-      const edition = detail.setup?.profile ? editionForSelection(detail.setup.profile, library.entries) : null;
-      runs.push({
+      const profile = detail.setup?.profile ?? null;
+      const summary = {
         runId: file.runId,
         startedAt: file.startedAt,
         endedAt: detail.endedAt,
@@ -8233,11 +8833,16 @@ async function readRunSummaries(projectRoot) {
         receiptValid: detail.receipt?.exists ? detail.receipt.verification?.valid ?? null : null,
         planProblem: detail.planProblem,
         promptLength: detail.prompt.length,
-        edition: edition ? { editionId: edition.editionId, editionName: edition.editionName, found: edition.found } : null,
         setupProblem: detail.setupProblem,
         advisory: detail.setup?.requirements === "advisory",
         gateRepeats: detail.gate?.repeats ?? null
-      });
+      };
+      runs.push({ ...summary, edition: editionOf(profile) });
+      if (detail.status !== "active") {
+        const { files, stamp } = stamps[index];
+        const receipt = detail.receipt ? [resolve12(projectRoot, detail.receipt.path)] : [];
+        keptSummaries.set(join37(stateDir, file.runId), { files: [...files, ...receipt], stamp: [stamp, ...receipt.length ? [await stampOf(receipt)] : []].join("|"), summary, profile });
+      }
     } catch (error) {
       listing.invalid.push({ file: file.file, error: `the run summary could not be built: ${error instanceof Error ? error.message : String(error)}` });
     }
@@ -8262,9 +8867,38 @@ var homeRoutes = async (url, method, _request, response, helpers) => {
   if (method !== "GET") helpers.fail(405, "Method not allowed.");
   const requested = url.searchParams.get("period") ?? "7d";
   if (!HOME_PERIODS.includes(requested)) helpers.fail(400, "period must be today, 7d, 30d, or all.");
-  helpers.sendJson(response, 200, await readHome(helpers.projectRoot, requested));
+  if (url.searchParams.get("quick") === "1") {
+    const known = remembered.get(memoryKey(helpers.projectRoot, requested));
+    if (known) {
+      helpers.sendJson(response, 200, { ...known, remembered: true });
+      return true;
+    }
+    helpers.sendJson(response, 200, await readAndRemember(helpers.projectRoot, requested));
+    void prepareOtherPeriods(helpers.projectRoot);
+    return true;
+  }
+  helpers.sendJson(response, 200, await readAndRemember(helpers.projectRoot, requested));
   return true;
 };
+var remembered = /* @__PURE__ */ new Map();
+var reading = /* @__PURE__ */ new Map();
+var memoryKey = (projectRoot, period) => `${key(projectRoot)}|${period}`;
+function readAndRemember(projectRoot, period) {
+  const id = memoryKey(projectRoot, period);
+  const running = reading.get(id);
+  if (running) return running;
+  const work = readHome(projectRoot, period).then((report) => {
+    remembered.set(id, report);
+    return report;
+  }).finally(() => reading.delete(id));
+  reading.set(id, work);
+  return work;
+}
+async function prepareOtherPeriods(projectRoot) {
+  for (const period of HOME_PERIODS) {
+    if (!remembered.has(memoryKey(projectRoot, period))) await readAndRemember(projectRoot, period).catch(() => void 0);
+  }
+}
 function homeWindow(period, now) {
   if (period === "all") return { start: null, label: "All recorded runs" };
   if (period === "7d") return { start: new Date(now.getTime() - 7 * 864e5), label: "Last 7 days" };
@@ -8292,10 +8926,10 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
   });
   const roots = /* @__PURE__ */ new Map();
   for (const item of seen) roots.set(key(item.path), { path: item.path, lastRunAt: item.lastRunAt });
-  if (!roots.has(key(desktopProjectRoot)) && existsSync5(join34(desktopProjectRoot, ".notched", "claude-code"))) {
+  if (!roots.has(key(desktopProjectRoot)) && existsSync6(join38(desktopProjectRoot, ".notched", "claude-code"))) {
     roots.set(key(desktopProjectRoot), { path: desktopProjectRoot, lastRunAt: null });
   }
-  let projects = [...roots.values()].filter((item) => existsSync5(item.path));
+  let projects = [...roots.values()].filter((item) => existsSync6(item.path));
   if (projects.length > MAX_PROJECTS) {
     notes.push(`Only the ${MAX_PROJECTS} most recent projects are counted.`);
     projects = projects.sort((a, b) => (b.lastRunAt ?? "").localeCompare(a.lastRunAt ?? "")).slice(0, MAX_PROJECTS);
@@ -8308,14 +8942,15 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
   let userPaid = null;
   let callsWithCost = 0;
   let callsWithoutCost = 0;
+  let hostedCalls = 0;
   const councilSeconds = [];
   const projectRows = [];
   const usagePeriod = period === "today" || period === "7d" ? period : "all";
   const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
-  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now))])));
+  const reads = await Promise.all(projects.map((project) => Promise.all([settle(readRunSummaries(project.path)), settle(readUsageReport(project.path, usagePeriod, now)), settle(readLive(project.path)), readEditionSummary(project.path).catch(() => null)])));
   for (const [projectIndex, project] of projects.entries()) {
     const name = basename3(project.path) || project.path;
-    const [summaryRead, usageRead] = reads[projectIndex];
+    const [summaryRead, usageRead, liveRead, projectEdition] = reads[projectIndex];
     let runs = [];
     try {
       if ("error" in summaryRead) throw summaryRead.error;
@@ -8325,17 +8960,17 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
     } catch (error) {
       notes.push(`${name}: runs could not be read (${message(error)}).`);
     }
-    const periodRuns = runs.filter((run4) => inWindow(run4.startedAt));
-    for (const run4 of periodRuns) {
+    const periodRuns = runs.filter((run5) => inWindow(run5.startedAt));
+    for (const run5 of periodRuns) {
       totals.tasks += 1;
-      const gated = run4.receiptPath !== null && (run4.gateVerdict === "PASS" || run4.gateVerdict === "FAIL" || run4.gateVerdict === "UNKNOWN");
+      const gated = run5.receiptPath !== null && (run5.gateVerdict === "PASS" || run5.gateVerdict === "FAIL" || run5.gateVerdict === "UNKNOWN");
       if (!gated) {
         totals.notChecked += 1;
         continue;
       }
       totals.checked += 1;
-      if (run4.gateVerdict === "PASS") totals.passed += 1;
-      else if (run4.gateVerdict === "FAIL") totals.failed += 1;
+      if (run5.gateVerdict === "PASS") totals.passed += 1;
+      else if (run5.gateVerdict === "FAIL") totals.failed += 1;
       else totals.notSure += 1;
     }
     let usage = null;
@@ -8352,36 +8987,37 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
           if (bucket.key < firstDay) continue;
           if (bucket.reportedCostUsd !== null && bucket.reportedCostUsd > 0) userPaid = (userPaid ?? 0) + bucket.reportedCostUsd;
           callsWithoutCost += bucket.unreportedCalls;
-          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls - bucket.hostedCalls - bucket.unknownBillingCalls);
+          hostedCalls += bucket.hostedCalls;
+          callsWithCost += Math.max(0, bucket.calls - bucket.unreportedCalls);
         }
       } else {
         const paid = usage.money.userPaid;
         if (paid.reportedCostUsd !== null) userPaid = (userPaid ?? 0) + paid.reportedCostUsd;
         callsWithCost += paid.callsWithReportedCost;
         callsWithoutCost += paid.callsWithoutReportedCost;
+        hostedCalls += usage.money.hosted.calls;
       }
     } else if (usage && !usage.available && usage.reason) {
       notes.push(`${name}: ${usage.reason}`);
     }
-    const blockedRuns = periodRuns.filter((run4) => (run4.blocks ?? 0) > 0);
+    const blockedRuns = periodRuns.filter((run5) => (run5.blocks ?? 0) > 0);
     if (blockedRuns.length > MAX_DETAIL_READS_PER_PROJECT) notes.push(`${name}: only the ${MAX_DETAIL_READS_PER_PROJECT} most recent blocked runs are described.`);
-    for (const run4 of blockedRuns) {
-      caughtCount += run4.blocks ?? 0;
+    for (const run5 of blockedRuns) {
+      caughtCount += run5.blocks ?? 0;
     }
-    for (const run4 of blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT)) {
-      let what = "The agent was stopped before it could finish.";
-      try {
-        const detail = await readRunDetail(project.path, run4.runId);
-        what = describeBlock(detail, failingByRun.get(run4.runId) ?? []);
-      } catch (error) {
-        notes.push(`${name}: run ${run4.runId.slice(0, 8)} could not be described (${message(error)}).`);
-      }
-      caughtItems.push({ project: project.path, projectName: name, runId: run4.runId, when: run4.endedAt ?? run4.startedAt, what, attempts: run4.blocks ?? 0, kind: "stop-blocked" });
+    const described = blockedRuns.slice(0, MAX_DETAIL_READS_PER_PROJECT);
+    const details = await Promise.all(described.map((run5) => settle(readRunDetail(project.path, run5.runId))));
+    for (const [index, run5] of described.entries()) {
+      let what2 = "The agent was stopped before it could finish.";
+      const detail = details[index];
+      if ("error" in detail) notes.push(`${name}: run ${run5.runId.slice(0, 8)} could not be described (${message(detail.error)}).`);
+      else what2 = describeBlock(detail.value, failingByRun.get(run5.runId) ?? []);
+      caughtItems.push({ project: project.path, projectName: name, runId: run5.runId, when: run5.endedAt ?? run5.startedAt, what: what2, attempts: run5.blocks ?? 0, kind: "stop-blocked" });
     }
     try {
-      const root = await findProjectRoot(project.path);
-      if (key(root) === key(project.path)) {
-        const live = await loadLiveRuns(project.path);
+      if ("error" in liveRead) throw liveRead.error;
+      const live = liveRead.value;
+      if (live) {
         for (const session of live.sessions) {
           for (const liveRun of session.runs) {
             for (const event of liveRun.events) {
@@ -8406,8 +9042,8 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
     }
     try {
       const stateDir = await resolveStateDir(project.path);
-      for (const run4 of periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT)) {
-        const text4 = await readFile33(join34(stateDir, "council", `${run4.runId}.json`), "utf8").catch(() => void 0);
+      const texts = await Promise.all(periodRuns.slice(0, MAX_COUNCIL_READS_PER_PROJECT).map((run5) => readFile38(join38(stateDir, "council", `${run5.runId}.json`), "utf8").catch(() => void 0)));
+      for (const text4 of texts) {
         if (text4 === void 0) continue;
         try {
           const record6 = JSON.parse(text4);
@@ -8419,7 +9055,6 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
       }
     } catch {
     }
-    const projectEdition = await readEditionSummary(project.path).catch(() => null);
     projectRows.push({
       name,
       path: project.path,
@@ -8450,12 +9085,16 @@ async function readHome(desktopProjectRoot, period, now = /* @__PURE__ */ new Da
       userPaidUsd: userPaid === null ? null : Number(userPaid.toFixed(6)),
       callsWithCost,
       callsWithoutCost,
+      hostedCalls,
       councilMedianSeconds: median(councilSeconds),
       councilRuns: councilSeconds.length
     },
     projects: projectRows,
     notes
   };
+}
+async function readLive(path) {
+  return key(await findProjectRoot(path)) === key(path) ? loadLiveRuns(path) : void 0;
 }
 function describeBlock(detail, failingChecks) {
   const parts = [];
@@ -8480,7 +9119,7 @@ function median(values) {
   return Number(value.toFixed(1));
 }
 function key(path) {
-  const value = resolve12(path).replaceAll("\\", "/").replace(/\/+$/, "");
+  const value = resolve13(path).replaceAll("\\", "/").replace(/\/+$/, "");
   return process.platform === "win32" ? value.toLowerCase() : value;
 }
 function message(error) {
@@ -8488,14 +9127,14 @@ function message(error) {
 }
 
 // src/connections.ts
-import { readFile as readFile34 } from "node:fs/promises";
-import { join as join35 } from "node:path";
+import { readFile as readFile39 } from "node:fs/promises";
+import { join as join39 } from "node:path";
 var PREVIEW_KIND2 = "connections";
 var PLUGIN_ALREADY_CONNECTED = "The Notched plugin for Claude Code is already connected. Connecting here as well makes the plugin step aside, and the hooks added here run instead; keep one of the two.";
 var ACTIONS = /* @__PURE__ */ new Set(["connect", "update", "disconnect"]);
 async function readSourceHash(path) {
   try {
-    const value = JSON.parse(await readFile34(path, "utf8"));
+    const value = JSON.parse(await readFile39(path, "utf8"));
     if (typeof value === "object" && value !== null && typeof value.sourceHash === "string") {
       return value.sourceHash;
     }
@@ -8505,21 +9144,21 @@ async function readSourceHash(path) {
 }
 async function exists2(path) {
   try {
-    await readFile34(path);
+    await readFile39(path);
     return true;
   } catch {
     return false;
   }
 }
 async function readConnections(projectRoot, notchedRoot) {
-  const distDir = join35(notchedRoot, "apps", "claude-code-hook", "dist");
+  const distDir = join39(notchedRoot, "apps", "claude-code-hook", "dist");
   const [install, keys, built, builtHash, installedHash, crashes, pluginState] = await Promise.all([
     notchedInstallStatus(projectRoot),
     describeProviderSettings(projectRoot),
-    exists2(join35(distDir, "hook.mjs")),
-    readSourceHash(join35(distDir, "hook-build.json")),
-    readSourceHash(join35(installedHookDir(), "hook-build.json")),
-    readHookCrashes(join35(projectRoot, ".notched", "claude-code")),
+    exists2(join39(distDir, "hook.mjs")),
+    readSourceHash(join39(distDir, "hook-build.json")),
+    readSourceHash(join39(installedHookDir(), "hook-build.json")),
+    readHookCrashes(join39(projectRoot, ".notched", "claude-code")),
     readPluginState()
   ]);
   const plugin = pluginInUse(pluginState);
@@ -8552,7 +9191,7 @@ async function readConnections(projectRoot, notchedRoot) {
     keys: { openrouter: sourceWithPlugin(keys.OPENROUTER_API_KEY, "OPENROUTER_API_KEY", pluginState), jev: sourceWithPlugin(keys.JEV_API_KEY, "JEV_API_KEY", pluginState) },
     missingKeys: await missingProviderKeys(projectRoot, pluginState),
     notchedHome: home,
-    keyFile: join35(home, ".env.local")
+    keyFile: join39(home, ".env.local")
   };
 }
 async function missingProviderKeys(projectRoot, pluginState) {
@@ -8634,14 +9273,14 @@ var connectionRoutes = async (url, method, request, response, helpers) => {
 };
 
 // src/libraryInstall.ts
-import { randomUUID as randomUUID9 } from "node:crypto";
-import { lstat as lstat4, mkdir as mkdir19, readdir as readdir12, readFile as readFile35, rename as rename10, rm as rm11, writeFile as writeFile18 } from "node:fs/promises";
-import { join as join36 } from "node:path";
+import { randomUUID as randomUUID11 } from "node:crypto";
+import { lstat as lstat4, mkdir as mkdir23, readdir as readdir13, readFile as readFile40, rename as rename12, rm as rm13, writeFile as writeFile22 } from "node:fs/promises";
+import { join as join40 } from "node:path";
 var MAX_PACKAGE_BYTES2 = 512 * 1024;
 var STABLE_ID5 = /^[a-z][a-z0-9._-]*$/;
 var VERSION = /^\d+\.\d+$/;
 function installedLibraryDir(environment = process.env) {
-  return join36(notchedHome(environment), "library");
+  return join40(notchedHome(environment), "library");
 }
 async function planInstall2(value, environment = process.env) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("The file is not a Profile package (expected a JSON object).");
@@ -8674,7 +9313,7 @@ async function planInstall2(value, environment = process.env) {
       if (line) warnings.push(`${label}: ${line}`);
     }
   }
-  const path = join36(installedLibraryDir(environment), `${pkg.id}-${pkg.version}.json`);
+  const path = join40(installedLibraryDir(environment), `${pkg.id}-${pkg.version}.json`);
   return {
     plan: { path, text: text4, profileId: pkg.id, version: pkg.version, packageHash: validation.packageHash },
     preview: { name: pkg.displayName, profileId: pkg.id, version: pkg.version, format: v2 ? "notched.profile/2" : "notched.profile/1", publisher, editions, sealed, warnings, target: path }
@@ -8682,21 +9321,21 @@ async function planInstall2(value, environment = process.env) {
 }
 async function applyInstall2(plan, environment = process.env) {
   const dir = installedLibraryDir(environment);
-  await mkdir19(dir, { recursive: true });
+  await mkdir23(dir, { recursive: true });
   const info = await lstat4(dir);
   if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("The library folder is not a plain folder; nothing was installed.");
-  const temporary = join36(dir, `.${plan.profileId}-${plan.version}.${randomUUID9()}.tmp`);
+  const temporary = join40(dir, `.${plan.profileId}-${plan.version}.${randomUUID11()}.tmp`);
   try {
-    await writeFile18(temporary, plan.text, { encoding: "utf8", flag: "wx" });
+    await writeFile22(temporary, plan.text, { encoding: "utf8", flag: "wx" });
     try {
       await lstat4(plan.path);
       throw new Error(`${plan.profileId} ${plan.version} appeared in the library meanwhile; nothing was installed.`);
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
-    await rename10(temporary, plan.path);
+    await rename12(temporary, plan.path);
   } finally {
-    await rm11(temporary, { force: true }).catch(() => void 0);
+    await rm13(temporary, { force: true }).catch(() => void 0);
   }
 }
 async function planRemove(profileId, version, environment = process.env) {
@@ -8705,10 +9344,10 @@ async function planRemove(profileId, version, environment = process.env) {
   if (!entry) throw new Error(`${profileId} ${version} is not in the library.`);
   if (entry.source !== "installed") throw new Error("Built-in Profiles come with Notched and cannot be removed.");
   const dir = installedLibraryDir(environment);
-  for (const name of (await readdir12(dir)).filter((file) => file.endsWith(".json"))) {
-    const path = join36(dir, name);
+  for (const name of (await readdir13(dir)).filter((file) => file.endsWith(".json"))) {
+    const path = join40(dir, name);
     try {
-      const value = JSON.parse((await readFile35(path, "utf8")).replace(/^﻿/, ""));
+      const value = JSON.parse((await readFile40(path, "utf8")).replace(/^﻿/, ""));
       if (value.id === profileId && value.version === version) return { path, profileId, version };
     } catch {
     }
@@ -8756,7 +9395,7 @@ var libraryInstallRoutes = async (url, method, request, response, helpers) => {
     if (body?.confirm !== true) helpers.fail(400, "Removing a Profile requires confirm:true after a preview.");
     const plan = typeof body?.token === "string" ? helpers.previews.take("library-remove", body.token) : void 0;
     if (!plan) return helpers.fail(400, "Unknown, expired, or already used preview. Preview again.");
-    await rm11(plan.path, { force: true });
+    await rm13(plan.path, { force: true });
     forgetHookEditions();
     helpers.sendJson(response, 200, { removed: { profileId: plan.profileId, version: plan.version } });
     return true;
@@ -8765,8 +9404,8 @@ var libraryInstallRoutes = async (url, method, request, response, helpers) => {
 };
 
 // src/server.ts
-var HERE2 = dirname11(fileURLToPath4(import.meta.url));
-var PUBLIC_DIR = join37(HERE2, "..", "public");
+var HERE2 = dirname12(fileURLToPath4(import.meta.url));
+var PUBLIC_DIR = join41(HERE2, "..", "public");
 var HOST = "127.0.0.1";
 var MAX_BODY_BYTES = 1048576;
 var CONTENT_SECURITY_POLICY = [
@@ -8787,7 +9426,8 @@ var CONTENT_TYPES = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
-  ".ico": "image/x-icon"
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg"
 };
 var HttpError = class extends Error {
   constructor(status2, message2) {
@@ -8852,10 +9492,10 @@ async function serveStatic(url, request, response) {
   if (pathname.includes("\0")) throw new HttpError(400, "Malformed path.");
   const relative4 = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   if (relative4.split(/[\\/]/).some((segment) => segment.startsWith("."))) throw new HttpError(404, "Not found.");
-  const candidate = normalize2(join37(PUBLIC_DIR, relative4));
+  const candidate = normalize2(join41(PUBLIC_DIR, relative4));
   const base = `${normalize2(PUBLIC_DIR)}${sep4}`;
   if (!candidate.startsWith(base)) throw new HttpError(404, "Not found.");
-  const content = await readFile36(candidate).catch(() => null);
+  const content = await readFile41(candidate).catch(() => null);
   if (content === null) throw new HttpError(404, "Not found.");
   response.writeHead(200, {
     ...baseHeaders(),
@@ -8887,7 +9527,7 @@ function parseFeedbackInput(value) {
   const runId = record6["runId"];
   if (typeof runId !== "string" || runId.length === 0) throw new HttpError(400, "runId is required.");
   const kind = record6["kind"];
-  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) throw new HttpError(400, "kind must be gate-block, live-block, live-nudge, or final-review.");
+  if (typeof kind !== "string" || !FEEDBACK_KINDS.includes(kind)) throw new HttpError(400, "kind must be gate-block, live-block, live-nudge, final-review, or asked-for.");
   const verdict = record6["verdict"];
   if (typeof verdict !== "string" || !FEEDBACK_VERDICTS.includes(verdict)) throw new HttpError(400, "verdict must be right or wrong.");
   const note = record6["note"];
@@ -8907,7 +9547,7 @@ function parseFeedbackInput(value) {
     ...typeof requirementId === "string" ? { requirementId } : {}
   };
 }
-var SCREEN_ROUTES = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes];
+var SCREEN_ROUTES = [homeRoutes, receiptRoutes, connectionRoutes, modelSettingsRoutes, hostedAccountRoutes, libraryInstallRoutes, projectNotesRoutes, approvalRoutes, mistakeRoutes, chickenRoutes, powerRoutes];
 function screenHelpers(context) {
   return {
     projectRoot: context.projectRoot,
@@ -8921,7 +9561,7 @@ function screenHelpers(context) {
       remember(kind, plan) {
         const now = Date.now();
         for (const [key2, pending2] of context.pendingScreenPreviews) if (pending2.expiresAt < now) context.pendingScreenPreviews.delete(key2);
-        const token = randomUUID10();
+        const token = randomUUID12();
         context.pendingScreenPreviews.set(token, { kind, plan, expiresAt: now + 2 * 6e4 });
         return token;
       },
@@ -9033,7 +9673,7 @@ async function handle(request, response, context) {
       }
       const plan = await planEditionChange({ scope, projectRoot, ...selection ? { selection } : {} });
       pruneExpiredPreviews(context);
-      const token = randomUUID10();
+      const token = randomUUID12();
       context.pendingEditionPreviews.set(token, { scope, selection: selection ?? null, projectRoot, expiresAt: Date.now() + 2 * 6e4 });
       sendJson(response, 200, { token, preview: { scope, projectRoot, target: plan.target, needs: plan.needs } });
       return;
@@ -9083,8 +9723,8 @@ async function handle(request, response, context) {
   }
 }
 async function startNotchedServer(options = {}) {
-  const projectRoot = await findProjectRoot(join37(HERE2, "..", ".."));
-  const notchedRoot = await findNotchedRoot(join37(HERE2, "..", ".."));
+  const projectRoot = await findProjectRoot(join41(HERE2, "..", ".."));
+  const notchedRoot = await findNotchedRoot(join41(HERE2, "..", ".."));
   const context = { projectRoot, notchedRoot, pendingEditionPreviews: /* @__PURE__ */ new Map(), pendingScreenPreviews: /* @__PURE__ */ new Map(), boundPort: 0, ...options.onSignInFinished ? { onSignInFinished: options.onSignInFinished } : {} };
   const server = createServer((request, response) => {
     void handle(request, response, context);
@@ -9093,7 +9733,7 @@ async function startNotchedServer(options = {}) {
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new Error(`Invalid port '${String(options.port)}'. Use 0 for an OS-assigned port or an integer up to 65535.`);
   }
-  await new Promise((resolve14, reject) => {
+  await new Promise((resolve15, reject) => {
     const onError = (error) => {
       server.off("listening", onListening);
       if (error.code === "EADDRINUSE") reject(new Error(`Port ${requestedPort} is already in use on ${HOST}. Stop that process or use PORT=0.`));
@@ -9101,7 +9741,7 @@ async function startNotchedServer(options = {}) {
     };
     const onListening = () => {
       server.off("error", onError);
-      resolve14();
+      resolve15();
     };
     server.once("error", onError);
     server.once("listening", onListening);
@@ -9115,32 +9755,32 @@ async function startNotchedServer(options = {}) {
     origin: `http://${HOST}:${address.port}`,
     port: address.port,
     summary: { projectRoot, notchedRoot },
-    close: () => new Promise((resolve14) => {
-      server.close(() => resolve14());
+    close: () => new Promise((resolve15) => {
+      server.close(() => resolve15());
       server.closeAllConnections?.();
     })
   };
 }
 async function findNotchedRoot(startDir) {
-  const markers = [join37("apps", "claude-code-hook", "src", "main.ts"), join37("node_modules", "tsx", "dist", "cli.mjs")];
-  let directory = resolve13(startDir);
+  const markers = [join41("apps", "claude-code-hook", "src", "main.ts"), join41("node_modules", "tsx", "dist", "cli.mjs")];
+  let directory = resolve14(startDir);
   for (let depth = 0; depth < 12; depth += 1) {
-    if (await exists3(join37(directory, "release.json")) && await exists3(join37(directory, "apps", "claude-code-hook", "dist"))) return directory;
+    if (await exists3(join41(directory, "release.json")) && await exists3(join41(directory, "apps", "claude-code-hook", "dist"))) return directory;
     let found = true;
     for (const marker of markers) {
       try {
-        await lstat5(join37(directory, marker));
+        await lstat5(join41(directory, marker));
       } catch {
         found = false;
         break;
       }
     }
     if (found) return directory;
-    const parent = resolve13(directory, "..");
+    const parent = resolve14(directory, "..");
     if (parent === directory) break;
     directory = parent;
   }
-  return resolve13(startDir);
+  return resolve14(startDir);
 }
 async function exists3(path) {
   try {

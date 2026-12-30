@@ -1,13 +1,15 @@
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { readModelSource } from "@notched/picker";
-import { resolveProjectChecks } from "@notched/checks";
-import { readFile } from "node:fs/promises";
+import { findLooseTests, resolveProjectChecks } from "@notched/checks";
+import { readFile, readdir } from "node:fs/promises";
 import { councilModelKinds, councilTriageModels, validateCouncilConfig } from "@notched/council";
 import { applySupervisorProfileSettings, supervisorModelFor, validateSupervisorConfig, type SupervisorConfig } from "@notched/supervisor";
 import { findConfigFile, isNonProjectFolder, notchedHome, readProfileSettings } from "@notched/home";
 import { describeProviderSettings, loadProviderEnvironment, PROVIDERS, type ProviderEnvironment, type ProviderId, type ProviderSettingSource } from "@notched/models";
 import { compileProfileEdition, listLibrary, readEditionChoice, type FlowGraph } from "@notched/profiles";
-import { askInstalledHookEditions, cannotRunLine, describeHookCrashes, notchedInstallStatus, readHookCrashes } from "@notched/adapter-claude-code";
+import { askInstalledHookEditions, cannotRunLine, canSeeChanges, describeHookCrashes, notchedInstallStatus, readHookCrashes } from "@notched/adapter-claude-code";
 import { inCommandWording } from "./installRoot.js";
 
 /**
@@ -18,6 +20,26 @@ export interface DoctorLine {
   /** ok: works as set up. warn: works, but with a gap the user may want to close. problem: something will not run. */
   level: "ok" | "warn" | "problem";
   text: string;
+}
+
+/**
+ * `notched install` does not update the Claude Code plugin, so its slash commands can fall behind. Names the commands
+ * this Notched has that the installed plugin lacks; undefined when there is no plugin or nothing to compare with.
+ */
+async function outdatedPlugin(environment: NodeJS.ProcessEnv): Promise<DoctorLine | undefined> {
+  const names = async (folder: string) => (await readdir(folder)).filter((name) => name.endsWith(".md")).map((name) => name.slice(0, -3));
+  try {
+    const config = environment.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+    const installed = JSON.parse(await readFile(join(config, "plugins", "installed_plugins.json"), "utf8")) as { plugins?: Record<string, Array<{ installPath?: string }>> };
+    const path = installed.plugins?.["notched@notched"]?.[0]?.installPath;
+    if (!path) return undefined;
+    const have = new Set(await names(join(path, "commands")));
+    const missing = (await names(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "release", "plugin", "commands"))).filter((name) => !have.has(name));
+    if (missing.length === 0) return undefined;
+    return { level: "warn", text: `The installed Claude Code plugin is out of date: it has no ${missing.map((name) => `/notched:${name}`).join(", ")}. Run \`pnpm release:plugin\`, then \`claude plugin marketplace update notched\` and \`claude plugin update notched@notched\`, and restart Claude Code.` };
+  } catch {
+    return undefined;
+  }
 }
 
 export async function diagnose(projectRoot: string, environment: NodeJS.ProcessEnv = process.env): Promise<DoctorLine[]> {
@@ -142,10 +164,17 @@ export async function diagnose(projectRoot: string, environment: NodeJS.ProcessE
     const checks = await resolveProjectChecks(projectRoot);
     lines.push(checks
       ? { level: "ok", text: `Checks at the stop: ${checks.descriptions.join("; ")}.` }
-      : { level: "warn", text: "Checks at the stop: none found (no notched.config.json, no test or typecheck script). Notched will not block for lack of checks, but it cannot check the work either." });
+      : { level: "warn", text: "Checks at the stop: none found (no notched.config.json, and no test or typecheck setup in this folder or three folders down). Notched cannot check the work until there is one." });
+    const loose = checks?.source === "file" || checks?.config.checks.some((check) => check.id.includes("test")) ? [] : findLooseTests(projectRoot);
+    if (loose.length > 0) lines.push({ level: "warn", text: `Notched found these but does not know whether it may run them: ${loose.join(", ")}. If they are the tests, add them to notched.config.json.` });
   } catch (error) {
     lines.push({ level: "problem", text: `Checks at the stop: ${error instanceof Error ? error.message : String(error)}` });
   }
+  if (!(await canSeeChanges(projectRoot))) {
+    lines.push({ level: "warn", text: "Changes: Notched cannot see which files change here. Git does not cover this folder, and it holds too many files to watch one by one, so a model that reviews the work has nothing to look at. Start your agent in the folder that is a git repository, or make this one a repository." });
+  }
+  const plugin = await outdatedPlugin(environment);
+  if (plugin) lines.push(plugin);
   return lines;
 }
 
@@ -233,7 +262,7 @@ export async function outboundData(projectRoot: string, environment: NodeJS.Proc
       const parsed = validateSupervisorConfig(JSON.parse(await readFile(supervisor.path, "utf8")));
       if (parsed.config) {
         const to = sentTo(parsed.config.provider, parsed.config.model);
-        lines.push(`Sent out: in Profiles with Supervisor's final review (Strict) or a Profile's evaluator, the run's planned to-dos, diff, check output, and the agent's claims go to ${to} once at the stop, or to the model the Profile names for that step (the Profile lines below say which).`);
+        lines.push(`Sent out: in Profiles with Supervisor's final review (Notch 3) or a Profile's evaluator, the run's planned to-dos, diff, check output, and the agent's claims (for an evaluator also the local time and the file names in commits they mention) go to ${to} once at the stop, or to the model the Profile names for that step (the Profile lines below say which).`);
         lines.push(`Sent out: in Profiles where a model looks when a rule flags the run, the rule's finding and the run's last tool calls (tool, file, shortened command) go to ${to}, only when that rule flags, or to the model the Profile names for that step.`);
       }
     } catch {

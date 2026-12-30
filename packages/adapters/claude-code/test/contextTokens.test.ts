@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { HOOK_EXIT, RunStore, contextTokens, readReplyStyle, replyStylePath, runHook, writeReplyStyle, type HookOptions } from "@notched/adapter-claude-code";
 
-const SETUP_NOTE = "This run follows Test Profile · Standard (test/standard, version 1.0, chosen in the project's notched.profile.json): Council plans to-dos as guidance.";
+const SETUP_NOTE = "This run follows Test Profile · Notch 2 (test/standard, version 1.0, chosen in the project's notched.profile.json): Council plans to-dos as guidance.";
 const submit = (dir: string, text: string, transcript?: string) => JSON.stringify({ session_id: "ctx", hook_event_name: "UserPromptSubmit", cwd: dir, prompt: text, ...(transcript ? { transcript_path: transcript } : {}) });
 const start = (dir: string, source: string) => JSON.stringify({ session_id: "ctx", hook_event_name: "SessionStart", cwd: dir, source });
 const stop = (dir: string, transcript?: string) => JSON.stringify({ session_id: "ctx", hook_event_name: "Stop", cwd: dir, stop_hook_active: false, ...(transcript ? { transcript_path: transcript } : {}) });

@@ -63,7 +63,7 @@ export async function render(root, ctx) {
         const { token, changes } = await post("/api/profile-settings/source/preview", { profileId: entry.profileId, profileName: entry.displayName, target });
         const ok = await confirmDialog({
           title: target === "hosted" ? `Run ${entry.displayName} on Notched Hosted?` : target === "own" ? `Run ${entry.displayName} on your own keys?` : `${entry.displayName}: the same as every Profile?`,
-          lead: "For this Profile only, every version and strictness level, on this machine. Other Profiles keep theirs.",
+          lead: "For this Profile only, every version and notch, on this machine. Other Profiles keep theirs.",
           changes,
           confirmLabel: "Switch",
         });
@@ -84,7 +84,7 @@ export async function render(root, ctx) {
         const { token, changes } = await post("/api/profile-settings/preview", { profileId: entry.profileId, profileName: entry.displayName, ...sections });
         const ok = await confirmDialog({
           title: reset ? `Use the default models for ${entry.displayName}?` : `Save models for ${entry.displayName}?`,
-          lead: "Saved on this machine, for this Profile only, every version and strictness level. Other Profiles keep theirs.",
+          lead: "Saved on this machine, for this Profile only, every version and notch. Other Profiles keep theirs.",
           changes,
           confirmLabel: reset ? "Use the defaults" : "Save",
         });
@@ -141,7 +141,7 @@ function draw(root, { library, entry, levels, intensity, page, inUseKey, models 
     ${runsOnCard(entry, models, intensity)}
     <section class="card profile section">
       <div class="card-pad profile-levels-head">
-        <h2>Strictness</h2>
+        <h2>Notches</h2>
         <p class="muted small">How much this Profile does, level by level. Rows that differ are marked. <strong>Use</strong> makes a level the default for every project; you can undo it.</p>
       </div>
       ${ladder(columns, { selectedId: intensity.id })}
@@ -149,7 +149,7 @@ function draw(root, { library, entry, levels, intensity, page, inUseKey, models 
     <div class="edition-layout section">
       <div class="edition-main">
         <section class="card card-pad">
-          <div class="level-tabs" role="tablist" aria-label="Strictness">
+          <div class="level-tabs" role="tablist" aria-label="Notches">
             ${levels.map((level) => html`<a role="tab" class="level-tab ${level.id === intensity.id ? "active" : ""}" aria-selected="${level.id === intensity.id}" href="${profileHref(entry, level)}">${level.label}</a>`)}
           </div>
           <h2>How ${intensity.label} works</h2>

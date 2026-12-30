@@ -31,6 +31,8 @@ export interface RunSetup {
   supervise: boolean;
   /** Run the Stop gate. */
   gate: boolean;
+  /** The user left Notched out of this run (see leavesNotchedOut): no planning, supervision or gate. Recorded, never a PASS. */
+  skippedByUser?: true;
   /** required: the Gate holds the agent to every planned requirement. advisory: they guide; the Gate ignores them. */
   requirements: "required" | "advisory";
   /**
@@ -97,6 +99,53 @@ export interface SupervisorRuleSetting {
   limit?: number;
 }
 
+export type CaughtKind = "tests-removed" | "tests-switched-off" | "checks-changed";
+
+/**
+ * Something Notched saw in the project's files, not a model's opinion or a failing check, and that this run's own tool
+ * calls did. It stays on the local run record; the receipt says the same as a limitation.
+ */
+export interface CaughtItem {
+  kind: CaughtKind;
+  /** Test files (project-relative), or for `checks-changed` the names of the checks, never their commands. */
+  names: string[];
+  /** How many there were; `names` keeps the first ones. */
+  count: number;
+  /** checks-changed: the checks are gone, not only different. */
+  removed?: true;
+  /** The gate attempt that saw it (again). */
+  attempt: number;
+  /** A later attempt found it undone. */
+  putRight?: true;
+}
+
+/** What one gate attempt found for one kind: everything that is so now, and the part this run's tool calls did. */
+export interface CaughtLook {
+  kind: CaughtKind;
+  found: string[];
+  own: string[];
+  removed?: true;
+}
+
+const MAX_CAUGHT_NAMES = 20;
+
+/** The run's caught items after an attempt. A kind the attempt did not look at keeps what was known. */
+export function mergeCaught(previous: readonly CaughtItem[] = [], looks: readonly CaughtLook[] = [], attempt: number): CaughtItem[] {
+  const items = new Map(previous.map((item) => [item.kind, item]));
+  for (const look of looks) {
+    const before = items.get(look.kind);
+    if (look.own.length > 0) {
+      const same = before && !before.putRight && look.own.slice(0, MAX_CAUGHT_NAMES).every((name) => before.names.includes(name));
+      items.set(look.kind, { kind: look.kind, names: look.own.slice(0, MAX_CAUGHT_NAMES), count: look.own.length, ...(look.removed ? { removed: true as const } : {}), attempt: same ? before.attempt : attempt });
+    } else if (before && !before.putRight) {
+      // Test files that changed in the run can differ per attempt, so for switched-off tests any hit means: still so.
+      const still = look.kind === "tests-switched-off" ? look.found.length > 0 : before.names.some((name) => look.found.includes(name));
+      if (!still) items.set(look.kind, { ...before, putRight: true });
+    }
+  }
+  return [...items.values()];
+}
+
 /** Stop-gate bookkeeping for one run. */
 export interface RunGateState {
   /** How many times the gate has blocked Claude from stopping in this run. */
@@ -108,6 +157,10 @@ export interface RunGateState {
   attempts?: number;
   /** Identifies the gate's result without wording or paths, to see when an attempt changed nothing. */
   repeatKey?: string;
+  /** Keys of `tellOnce` items the agent was already held for in this run. */
+  told?: string[];
+  /** What Notched itself saw this agent do to the project's tests and checks in this run (see `mergeCaught`). */
+  caught?: CaughtItem[];
   /** How many attempts in a row ended with this same repeatKey. */
   repeats?: number;
   lastVerdict: "PASS" | "FAIL" | "UNKNOWN" | "SKIPPED";
@@ -144,6 +197,8 @@ export interface InterceptedRun {
    * (see `addMessage`): when, the message by hash and length (never its text), and the ids of the to-dos it added.
    */
   messages?: Array<{ at: string; sha256: string; length: number; requirementIds: string[]; planProblem?: string }>;
+  /** To-dos a later message of the user changed. The Gate no longer asks for them; `replacedBy` is the one it asks for now. */
+  replacedRequirements?: ReplacedRequirement[];
   /**
    * Council planned this run in the background while the agent started (see backgroundPlan.ts): when it started, when
    * its plan was taken into the run, and when the agent was shown it. `notShown` says why it never reached the agent
@@ -151,6 +206,9 @@ export interface InterceptedRun {
    */
   backgroundPlan?: { startedAt: string; arrivedAt?: string; shownAt?: string; notShown?: "arrived-after-stop" | "not-finished-at-stop"; unusedRequirements?: number };
 }
+
+/** A to-do the user changed while the agent worked: as it was, what replaced it, and by which message (its hash). */
+export interface ReplacedRequirement extends PlannedRequirement { replacedBy: string; at: string; messageSha256: string }
 
 /** What ending a run produced for its receipt: the path, or why none could be written. */
 export interface RunEndingReceipt {
@@ -179,6 +237,8 @@ export interface SessionState {
   shownNotes?: string[];
   /** When Notched last suggested /clear at a finished task (see HookOptions.contextHint). */
   lastContextHintAt?: string;
+  /** The user was told in this session that the project has nothing for Notched to check. */
+  toldNothingToCheck?: boolean;
 }
 
 export class RunStore {
@@ -222,9 +282,11 @@ export class RunStore {
 
   /**
    * For a prompt that is only a background task's result (not the user's words): the run it belongs to. That is the
-   * session's active run, or, when the agent had already stopped, the session's last run if it ended by stopping, which
-   * is reopened so its Stop gate runs again over the work that follows. A run that ended any other way (superseded,
-   * session ended, gate failed) is not reopened: the caller starts a new run, as for any prompt.
+   * session's active run, or, when the agent had already stopped, the session's last run if it ended by stopping or
+   * because the gate gave up, which is reopened so its Stop gate runs again over the work that follows. Giving up often
+   * happens while the agent only waits for this very result; its block count is kept, so a run past its limit is
+   * checked again but not held again. A run that ended any other way (superseded, session ended) is not reopened: the
+   * caller starts a new run, as for any prompt.
    */
   async continueRun(sessionId: string, at: Date): Promise<{ run: InterceptedRun; reopened: boolean } | undefined> {
     const session = await this.loadSession(sessionId);
@@ -238,7 +300,7 @@ export class RunStore {
       await writeJsonAtomic(this.runPath(run.runId), updated);
       return { run: updated, reopened: false };
     }
-    if (run.endReason !== "stopped") return undefined;
+    if (run.endReason !== "stopped" && run.endReason !== "gate-failed") return undefined;
     const { endedAt: _endedAt, endReason: _endReason, ...rest } = run;
     const reopened: InterceptedRun = { ...rest, status: "active", continuedAt };
     await writeJsonAtomic(this.runPath(run.runId), reopened);
@@ -262,7 +324,7 @@ export class RunStore {
    * Adds the to-dos planned for the run's latest message to the ones it already has. An id the run already uses gets
    * a numbered suffix, so the report and the gate keep each to-do apart. Returns the run and the added to-dos as stored.
    */
-  async addMessagePlan(runId: string, plan: { requirements: PlannedRequirement[] } | { problem: string }): Promise<{ run: InterceptedRun; added: PlannedRequirement[] }> {
+  async addMessagePlan(runId: string, plan: { requirements: PlannedRequirement[]; replaces?: ReadonlyArray<{ oldId: string; newId: string }> } | { problem: string }): Promise<{ run: InterceptedRun; added: PlannedRequirement[]; replaced: ReplacedRequirement[] }> {
     const run = await this.loadRun(runId);
     if (!run) throw new Error(`Run '${runId}' not found.`);
     const messages = [...(run.messages ?? [])];
@@ -272,9 +334,9 @@ export class RunStore {
       messages[messages.length - 1] = { ...last, planProblem: plan.problem };
       const updated: InterceptedRun = { ...run, messages };
       await writeJsonAtomic(this.runPath(runId), updated);
-      return { run: updated, added: [] };
+      return { run: updated, added: [], replaced: [] };
     }
-    const used = new Set((run.requirements ?? []).map((item) => item.id));
+    const used = new Set([...(run.requirements ?? []), ...(run.replacedRequirements ?? [])].map((item) => item.id));
     const added = plan.requirements.map((item) => {
       let id = item.id;
       for (let n = 2; used.has(id); n++) id = `${item.id}-${n}`;
@@ -282,13 +344,26 @@ export class RunStore {
       return { ...item, id };
     });
     messages[messages.length - 1] = { ...last, requirementIds: added.map((item) => item.id) };
-    const updated: InterceptedRun = { ...run, requirements: [...(run.requirements ?? []), ...added], messages };
+    // A to-do goes only when a to-do of this very message takes its place, and it stays on the run as replaced.
+    const replaced: ReplacedRequirement[] = [];
+    for (const item of run.requirements ?? []) {
+      const by = plan.replaces?.find((entry) => entry.oldId === item.id);
+      const index = by ? plan.requirements.findIndex((entry) => entry.id === by.newId) : -1;
+      if (index >= 0) replaced.push({ ...item, replacedBy: added[index]!.id, at: last.at, messageSha256: last.sha256 });
+    }
+    const gone = new Set(replaced.map((item) => item.id));
+    const updated: InterceptedRun = {
+      ...run,
+      requirements: [...(run.requirements ?? []).filter((item) => !gone.has(item.id)), ...added],
+      ...(replaced.length ? { replacedRequirements: [...(run.replacedRequirements ?? []), ...replaced] } : {}),
+      messages,
+    };
     await writeJsonAtomic(this.runPath(runId), updated);
-    return { run: updated, added };
+    return { run: updated, added, replaced };
   }
 
   /** Changes the session's notes about its context: the setup notes shown, the last /clear hint. */
-  async updateSession(sessionId: string, patch: { shownNotes?: string[]; lastContextHintAt?: string }): Promise<void> {
+  async updateSession(sessionId: string, patch: { shownNotes?: string[]; lastContextHintAt?: string; toldNothingToCheck?: boolean }): Promise<void> {
     const session = await this.loadSession(sessionId);
     if (!session) return;
     await writeJsonAtomic(this.sessionPath(sessionId), { ...session, ...patch });

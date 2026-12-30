@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { HOOK_EXIT, RunStore, runHook } from "@notched/adapter-claude-code";
 import { assertStoredReceipt, limitationTexts } from "./storedReceipt.js";
 import { createCoreStopGate } from "../src/gate.js";
+import { initRepo } from "../../../scripts/test-repo.js";
 
 function project(exitCode: number): string {
   const dir = mkdtempSync(join(tmpdir(), "notched-core-gate-"));
@@ -41,6 +41,7 @@ test("a failing check blocks the stop, names the check, and writes a verifiable 
     assert.deepEqual([envelope.receipt.run.id, envelope.receipt.run.attempt], [runId, 1]);
 
     // A second failing stop in the same run must re-run the checks, not collide with attempt 1's evidence.
+    await runHook(edit(dir), options);
     const second = await runHook(stop(dir), options);
     assert.equal(second.exitCode, HOOK_EXIT.block, second.stderr);
     assert.match(second.stderr!, /Notched Gate FAIL: this task is not done yet \(block 2 of 3\)/);
@@ -71,7 +72,7 @@ test("passing checks let Claude stop and end the run with a PASS receipt", async
 test("in a git repository, a change made outside file tools (as Bash would) still triggers the checks", async () => {
   const dir = project(1);
   try {
-    execFileSync("git", ["init", "-q"], { cwd: dir });
+    initRepo(dir);
     const options = { projectRoot: dir, stopGate: createCoreStopGate() };
     const runId = (await runHook(prompt(dir), options)).record!.runId!;
     const store = new RunStore(join(dir, ".notched", "claude-code"));
@@ -88,7 +89,7 @@ test("in a git repository, a change made outside file tools (as Bash would) stil
 test("in a git repository, an unchanged working tree skips the checks", async () => {
   const dir = project(1);
   try {
-    execFileSync("git", ["init", "-q"], { cwd: dir });
+    initRepo(dir);
     const options = { projectRoot: dir, stopGate: createCoreStopGate() };
     const runId = (await runHook(prompt(dir), options)).record!.runId!;
     assert.equal((await runHook(stop(dir), options)).exitCode, HOOK_EXIT.proceed);
@@ -123,7 +124,7 @@ test("a stop on a working tree identical to an earlier pass reuses that PASS, sa
       checks: [{ id: "unit", command: ["node", "-e", `require("fs").appendFileSync(${JSON.stringify(counter)}, "x")`], workingDirectory: ".", timeoutMs: 30000 }],
     }));
     writeFileSync(join(dir, ".gitignore"), ".notched/\n");
-    execFileSync("git", ["init", "-q"], { cwd: dir });
+    initRepo(dir);
     const options = { projectRoot: dir, stopGate: createCoreStopGate({ gateEveryStop: true }) };
     const store = new RunStore(join(dir, ".notched", "claude-code"));
     const session = (id: string, event: string, extra: Record<string, unknown> = {}) => JSON.stringify({ session_id: id, hook_event_name: event, cwd: dir, ...extra });
@@ -152,5 +153,22 @@ test("a stop on a working tree identical to an earlier pass reuses that PASS, sa
     assert.equal(readFileSync(counter, "utf8"), "xx", "a changed tree runs the check");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the gate names the checks that passed, and marks changed code without any check as nothing to check", async () => {
+  for (const checks of [true, false]) {
+    const dir = project(0);
+    try {
+      if (!checks) rmSync(join(dir, "notched.config.json"));
+      writeFileSync(join(dir, "a.ts"), "export const a = 2;\n");
+      const options = { projectRoot: dir, stopGate: createCoreStopGate() };
+      await runHook(prompt(dir), options);
+      await runHook(edit(dir), options);
+      const said = JSON.parse((await runHook(stop(dir), options)).stdout!).systemMessage as string;
+      assert.match(said, checks ? /^Notched: checks passed \(node -e process\.exit\(0\)\)\.$/ : /^Notched: nothing was checked\./);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
